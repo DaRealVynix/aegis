@@ -30,6 +30,11 @@ public class ReminderReceiver extends BroadcastReceiver {
             String name = sp.getString("assistant", "AEGIS");
 
             Scheduler.ensureChannel(c);
+            if ("briefing".equals(item.optString("kind"))) {
+                ringForBriefing(c, name, hon);
+                Scheduler.scheduleAll(c);
+                return;
+            }
             Intent open = new Intent(c, MainActivity.class);
             open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
             PendingIntent tap = PendingIntent.getActivity(c, 0, open,
@@ -60,5 +65,36 @@ public class ReminderReceiver extends BroadcastReceiver {
             }
         }
         Scheduler.scheduleAll(c);
+    }
+
+    /** Shows an incoming-call style notification that opens AEGIS full screen. */
+    static void ringForBriefing(Context c, String name, String hon) {
+        Intent call = new Intent(c, MainActivity.class);
+        call.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        call.putExtra("incoming", true);
+        PendingIntent fs = PendingIntent.getActivity(c, 7, call,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        Notification n = new Notification.Builder(c, Scheduler.CALL_CHANNEL)
+                .setSmallIcon(R.drawable.ic_stat)
+                .setContentTitle(name + " is calling")
+                .setContentText("Your notifications briefing, " + hon + ".")
+                .setColor(0xFFE0102A)
+                .setCategory(Notification.CATEGORY_CALL)
+                .setVisibility(Notification.VISIBILITY_PUBLIC)
+                .setFullScreenIntent(fs, true)
+                .setContentIntent(fs)
+                .addAction(new Notification.Action.Builder(null, "Answer", fs).build())
+                .setAutoCancel(true)
+                .setTimeoutAfter(45000)
+                .build();
+        n.flags |= Notification.FLAG_INSISTENT;
+        boolean allowed = Build.VERSION.SDK_INT < 33 ||
+                c.checkSelfPermission("android.permission.POST_NOTIFICATIONS") == PackageManager.PERMISSION_GRANTED;
+        if (allowed) {
+            NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
+            nm.notify(Scheduler.CALL_NOTIF_ID, n);
+        }
+        MainActivity a = MainActivity.instance;
+        if (a != null) a.js("window.onIncomingCall&&onIncomingCall()");
     }
 }

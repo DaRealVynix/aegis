@@ -8,6 +8,9 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Color;
+import android.media.AudioAttributes;
+import android.media.RingtoneManager;
+import android.net.Uri;
 import android.os.Build;
 
 import org.json.JSONArray;
@@ -19,6 +22,8 @@ import java.util.Calendar;
 final class Scheduler {
     static final String PREFS = "aegis_routine";
     static final String CHANNEL = "routine";
+    static final String CALL_CHANNEL = "briefing_calls";
+    static final int CALL_NOTIF_ID = 4242;
 
     private Scheduler() { }
 
@@ -31,6 +36,17 @@ final class Scheduler {
         ch.enableLights(true);
         ch.setLightColor(Color.RED);
         nm.createNotificationChannel(ch);
+
+        NotificationChannel call = new NotificationChannel(CALL_CHANNEL, "Briefing calls", NotificationManager.IMPORTANCE_HIGH);
+        call.setDescription("AEGIS calling you with a briefing");
+        Uri ring = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE);
+        call.setSound(ring, new AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build());
+        call.enableVibration(true);
+        call.setVibrationPattern(new long[]{0, 900, 600, 900, 600, 900});
+        call.setLockscreenVisibility(android.app.Notification.VISIBILITY_PUBLIC);
+        nm.createNotificationChannel(call);
     }
 
     static void save(Context c, String json) {

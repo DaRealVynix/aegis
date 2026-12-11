@@ -6,7 +6,10 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
+import android.app.NotificationManager;
 import android.graphics.Color;
+import android.media.Ringtone;
+import android.media.RingtoneManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -57,6 +60,8 @@ public class MainActivity extends Activity {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService io = Executors.newCachedThreadPool();
     private long lastRms = 0;
+    private volatile boolean pendingIncoming = false;
+    private Ringtone ringtone;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -95,6 +100,33 @@ public class MainActivity extends Activity {
         });
 
         askPermissions();
+        handleIncoming(getIntent());
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        if (handleIncoming(intent)) js("window.onIncomingCall&&onIncomingCall()");
+    }
+
+    private boolean handleIncoming(Intent intent) {
+        if (intent == null || !intent.getBooleanExtra("incoming", false)) return false;
+        intent.removeExtra("incoming");
+        pendingIncoming = true;
+        showOverLock(true);
+        return true;
+    }
+
+    private void showOverLock(boolean on) {
+        if (Build.VERSION.SDK_INT >= 27) {
+            setShowWhenLocked(on);
+            setTurnScreenOn(on);
+        } else if (on) {
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED | WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON);
+        } else {
+            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED | WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON);
+        }
     }
 
     private void askPermissions() {
@@ -127,6 +159,7 @@ public class MainActivity extends Activity {
         if (instance == this) instance = null;
         if (tts != null) tts.shutdown();
         if (recognizer != null) recognizer.destroy();
+        if (ringtone != null) ringtone.stop();
         io.shutdownNow();
         super.onDestroy();
     }
@@ -336,6 +369,58 @@ public class MainActivity extends Activity {
         public void openExactAlarmSettings() {
             if (Build.VERSION.SDK_INT < 31) return;
             Intent i = new Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:" + getPackageName()));
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+        }
+
+        // ---------- Briefing calls ----------
+        @JavascriptInterface
+        public boolean consumeIncoming() { boolean p = pendingIncoming; pendingIncoming = false; return p; }
+
+        @JavascriptInterface
+        public void startRinging() {
+            main.post(() -> {
+                try {
+                    ((NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE)).cancel(Scheduler.CALL_NOTIF_ID);
+                    if (ringtone == null) {
+                        ringtone = RingtoneManager.getRingtone(MainActivity.this,
+                                RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE));
+                    }
+                    if (ringtone != null) {
+                        if (Build.VERSION.SDK_INT >= 28) ringtone.setLooping(true);
+                        if (!ringtone.isPlaying()) ringtone.play();
+                    }
+                    Vibrator v = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
+                    if (v != null) v.vibrate(VibrationEffect.createWaveform(new long[]{0, 900, 600}, 0));
+                } catch (Exception ignored) { }
+            });
+        }
+
+        @JavascriptInterface
+        public void stopRinging() {
+            main.post(() -> {
+                try {
+                    if (ringtone != null) ringtone.stop();
+                    Vibrator v = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
+                    if (v != null) v.cancel();
+                    ((NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE)).cancel(Scheduler.CALL_NOTIF_ID);
+                } catch (Exception ignored) { }
+            });
+        }
+
+        @JavascriptInterface
+        public void callEnded() { main.post(() -> showOverLock(false)); }
+
+        @JavascriptInterface
+        public boolean canFullScreen() {
+            if (Build.VERSION.SDK_INT < 34) return true;
+            return ((NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE)).canUseFullScreenIntent();
+        }
+
+        @JavascriptInterface
+        public void openFullScreenSettings() {
+            if (Build.VERSION.SDK_INT < 34) return;
+            Intent i = new Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, Uri.parse("package:" + getPackageName()));
             i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             startActivity(i);
         }
