@@ -37,16 +37,6 @@ final class Scheduler {
         ch.setLightColor(Color.RED);
         nm.createNotificationChannel(ch);
 
-        NotificationChannel call = new NotificationChannel(CALL_CHANNEL, "Briefing calls", NotificationManager.IMPORTANCE_HIGH);
-        call.setDescription("AEGIS calling you with a briefing");
-        Uri ring = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE);
-        call.setSound(ring, new AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build());
-        call.enableVibration(true);
-        call.setVibrationPattern(new long[]{0, 900, 600, 900, 600, 900});
-        call.setLockscreenVisibility(android.app.Notification.VISIBILITY_PUBLIC);
-        nm.createNotificationChannel(call);
     }
 
     static void save(Context c, String json) {

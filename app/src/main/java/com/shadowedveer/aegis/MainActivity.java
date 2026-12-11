@@ -13,8 +13,8 @@ import android.database.Cursor;
 import android.provider.ContactsContract;
 import android.telephony.SmsManager;
 import android.graphics.Color;
-import android.media.Ringtone;
-import android.media.RingtoneManager;
+import android.media.AudioAttributes;
+import android.media.MediaPlayer;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -65,14 +65,16 @@ public class MainActivity extends Activity {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService io = Executors.newCachedThreadPool();
     private long lastRms = 0;
-    private volatile boolean pendingIncoming = false;
-    private Ringtone ringtone;
+    private volatile String pendingAction = null;
+    private MediaPlayer ringPlayer;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         instance = this;
         Scheduler.ensureChannel(this);
+        CallNotifs.ensureChannels(this);
+        CallNotifs.restoreQuick(this);
 
         web = new WebView(this);
         web.setBackgroundColor(Color.BLACK);
@@ -112,14 +114,20 @@ public class MainActivity extends Activity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        if (handleIncoming(intent)) js("window.onIncomingCall&&onIncomingCall()");
+        if (handleIncoming(intent)) js("window.onNativeAction&&onNativeAction()");
     }
 
     private boolean handleIncoming(Intent intent) {
-        if (intent == null || !intent.getBooleanExtra("incoming", false)) return false;
-        intent.removeExtra("incoming");
-        pendingIncoming = true;
-        showOverLock(true);
+        if (intent == null) return false;
+        String act = null;
+        if (intent.getBooleanExtra("answer", false)) act = "answer";
+        else if (intent.getBooleanExtra("incoming", false)) act = "incoming";
+        else if (intent.getBooleanExtra("brief", false)) act = "brief";
+        else if (intent.getBooleanExtra("callnow", false)) act = "call";
+        for (String k : new String[]{"answer", "incoming", "brief", "callnow"}) intent.removeExtra(k);
+        if (act == null) return false;
+        pendingAction = act;
+        if (act.equals("incoming") || act.equals("answer")) showOverLock(true);
         return true;
     }
 
@@ -164,7 +172,7 @@ public class MainActivity extends Activity {
         if (instance == this) instance = null;
         if (tts != null) tts.shutdown();
         if (recognizer != null) recognizer.destroy();
-        if (ringtone != null) ringtone.stop();
+        stopRingPlayer();
         io.shutdownNow();
         super.onDestroy();
     }
@@ -541,23 +549,36 @@ public class MainActivity extends Activity {
 
         // ---------- Briefing calls ----------
         @JavascriptInterface
-        public boolean consumeIncoming() { boolean p = pendingIncoming; pendingIncoming = false; return p; }
+        public String consumeAction() { String a = pendingAction; pendingAction = null; return a == null ? "" : a; }
+
+        @JavascriptInterface
+        public void callHandled() { CallNotifs.handled(MainActivity.this); }
+
+        @JavascriptInterface
+        public void callMissed() { CallNotifs.missed(MainActivity.this); }
+
+        @JavascriptInterface
+        public void clearMissed() { CallNotifs.clearMissed(MainActivity.this); }
+
+        @JavascriptInterface
+        public void setQuickNotif(boolean on) { CallNotifs.setQuick(MainActivity.this, on); }
+
+        @JavascriptInterface
+        public void previewRing() {
+            main.post(() -> {
+                playRing(false);
+                main.postDelayed(MainActivity.this::stopRingPlayer, 3300);
+            });
+        }
 
         @JavascriptInterface
         public void startRinging() {
             main.post(() -> {
+                CallNotifs.showActive(MainActivity.this);
+                playRing(true);
                 try {
-                    ((NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE)).cancel(Scheduler.CALL_NOTIF_ID);
-                    if (ringtone == null) {
-                        ringtone = RingtoneManager.getRingtone(MainActivity.this,
-                                RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE));
-                    }
-                    if (ringtone != null) {
-                        if (Build.VERSION.SDK_INT >= 28) ringtone.setLooping(true);
-                        if (!ringtone.isPlaying()) ringtone.play();
-                    }
                     Vibrator v = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
-                    if (v != null) v.vibrate(VibrationEffect.createWaveform(new long[]{0, 900, 600}, 0));
+                    if (v != null) v.vibrate(VibrationEffect.createWaveform(new long[]{0, 700, 500, 700, 900}, 0));
                 } catch (Exception ignored) { }
             });
         }
@@ -565,11 +586,10 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void stopRinging() {
             main.post(() -> {
+                stopRingPlayer();
                 try {
-                    if (ringtone != null) ringtone.stop();
                     Vibrator v = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
                     if (v != null) v.cancel();
-                    ((NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE)).cancel(Scheduler.CALL_NOTIF_ID);
                 } catch (Exception ignored) { }
             });
         }
@@ -632,6 +652,30 @@ public class MainActivity extends Activity {
             } catch (Exception e) {
                 return "";
             }
+        }
+    }
+
+    private void playRing(boolean loop) {
+        stopRingPlayer();
+        try {
+            ringPlayer = new MediaPlayer();
+            ringPlayer.setAudioAttributes(new AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build());
+            ringPlayer.setDataSource(this, CallNotifs.ringUri(this));
+            ringPlayer.setLooping(loop);
+            ringPlayer.prepare();
+            ringPlayer.start();
+        } catch (Exception e) {
+            stopRingPlayer();
+        }
+    }
+
+    private void stopRingPlayer() {
+        if (ringPlayer != null) {
+            try { ringPlayer.stop(); } catch (Exception ignored) { }
+            ringPlayer.release();
+            ringPlayer = null;
         }
     }
 

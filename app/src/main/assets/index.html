@@ -301,6 +301,12 @@ nav button.active::before{content:"";position:absolute;top:-1px;left:25%;right:2
         <div class="toggle-row">Greet me when I open the app<div class="switch" id="sGreet"></div></div>
         <div style="margin-top:12px"><button class="btn" id="sTest">Test voice</button></div>
       </div>
+      <div class="label">Calls</div>
+      <div class="panel">
+        <div class="toggle-row">"Tap to call AEGIS" notification<div class="switch" id="sQuick"></div></div>
+        <p class="hint">Keeps a notification in your shade with Call and Briefing buttons.</p>
+        <div style="margin-top:12px" class="btns"><button class="btn" id="sRing">Preview ringtone</button><button class="btn ghost" id="sTestCall">Test briefing call</button></div>
+      </div>
       <div class="label">System status</div>
       <div class="panel" id="sysStatus"></div>
       <div class="btns"><button class="btn ghost" id="sForget">Clear conversation memory</button></div>
@@ -366,7 +372,7 @@ const N = window.Native || (function mock(){
     httpPost:(u,h,b,id)=>fetch(u,{method:'POST',headers:Object.assign(JSON.parse(h),{'anthropic-dangerous-direct-browser-access':'true'}),body:b})
       .then(async r=>window.__http(id,r.status,await r.text())).catch(e=>window.__http(id,0,JSON.stringify({error:{message:String(e)}}))),
     getNotifications:()=>JSON.stringify(demo),clearNotifications(){demo.length=0},notifAccess:()=>false,openNotifAccess(){},
-    syncRoutine(){},setPersona(){},consumeIncoming:()=>false,startRinging(){},stopRinging(){},callEnded(){},canFullScreen:()=>true,openFullScreenSettings(){},hasPerm:()=>true,askPerm(){},findContacts:q=>JSON.stringify([{name:'Preston',number:'07700 900123'}].filter(c=>c.name.toLowerCase().includes(q.toLowerCase()))),placeCall:()=>'calling',sendSms:()=>'sent',whatsappMessage:()=>'opened',whatsappCall:()=>'calling Preston',youtube:()=>'youtube_search_opened',googleSearch:()=>'opened',canExactAlarm:()=>true,openExactAlarmSettings(){},vibrate(){},keepScreenOn(){},launchApp:()=>''};
+    syncRoutine(){},setPersona(){},consumeAction:()=>'',callHandled(){},callMissed(){},clearMissed(){},setQuickNotif(){},previewRing(){},startRinging(){},stopRinging(){},callEnded(){},canFullScreen:()=>true,openFullScreenSettings(){},hasPerm:()=>true,askPerm(){},findContacts:q=>JSON.stringify([{name:'Preston',number:'07700 900123'}].filter(c=>c.name.toLowerCase().includes(q.toLowerCase()))),placeCall:()=>'calling',sendSms:()=>'sent',whatsappMessage:()=>'opened',whatsappCall:()=>'calling Preston',youtube:()=>'youtube_search_opened',googleSearch:()=>'opened',canExactAlarm:()=>true,openExactAlarmSettings(){},vibrate(){},keepScreenOn(){},launchApp:()=>''};
 })();
 
 /* =====================================================================
@@ -378,7 +384,7 @@ const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,6);
 const load=(k,d)=>{try{const v=localStorage.getItem('aegis.'+k);return v==null?d:JSON.parse(v)}catch(e){return d}};
 const save=(k,v)=>{try{localStorage.setItem('aegis.'+k,JSON.stringify(v))}catch(e){}};
 
-const S=Object.assign({provider:'groq',groqKey:'',groqModel:'openai/gpt-oss-120b',apiKey:'',model:'claude-sonnet-5-5',name:'AEGIS',hon:'sir',user:'',rate:1.0,pitch:0.9,voice:'',speak:true,greet:true,cc:'44'},load('settings',{}));
+const S=Object.assign({provider:'groq',groqKey:'',groqModel:'openai/gpt-oss-120b',apiKey:'',model:'claude-sonnet-5-5',name:'AEGIS',hon:'sir',user:'',rate:1.0,pitch:0.9,voice:'',speak:true,greet:true,cc:'44',quick:true},load('settings',{}));
 let routine=load('routine',[
   {id:'r1',time:'07:00',title:'Wake up and hydrate',note:'',days:[],enabled:true},
   {id:'r2',time:'08:30',title:'Review the day\'s agenda',note:'',days:[1,2,3,4,5],enabled:true},
@@ -764,13 +770,22 @@ let ringing=false, ringTimer=null;
 const BRIEF_PROMPT='This is my scheduled briefing call. Check my recent notifications and give me a spoken notifications briefing that takes about one minute (around 140 words): group by app, lead with anything that needs a reply or action, skip noise, then mention my next routine item. End by asking if there is anything else.';
 window.onIncomingCall=()=>{
   if(ringing||inCall) return;
-  ringing=true; N.consumeIncoming(); N.stopSpeaking();
+  ringing=true; N.stopSpeaking();
   $('#ring').classList.add('show'); N.startRinging(); N.keepScreenOn(true);
-  clearTimeout(ringTimer); ringTimer=setTimeout(()=>{ if(ringing){ stopRing(); addMsg('sys','MISSED BRIEFING CALL · '+hm(new Date())); N.callEnded() } },40000);
+  clearTimeout(ringTimer); ringTimer=setTimeout(()=>{ if(ringing){ stopRing(); N.callMissed(); N.keepScreenOn(false); addMsg('sys','MISSED BRIEFING CALL · '+hm(new Date())); N.callEnded() } },40000);
 };
 function stopRing(){ ringing=false; clearTimeout(ringTimer); N.stopRinging(); $('#ring').classList.remove('show'); }
-$('#rAnswer').onclick=()=>{ stopRing(); startCall({briefing:true}) };
-$('#rDecline').onclick=()=>{ stopRing(); N.keepScreenOn(false); N.callEnded(); addMsg('sys','BRIEFING CALL DECLINED') };
+$('#rAnswer').onclick=()=>{ stopRing(); N.callHandled(); startCall({briefing:true}) };
+$('#rDecline').onclick=()=>{ stopRing(); N.callHandled(); N.keepScreenOn(false); N.callEnded(); addMsg('sys','BRIEFING CALL DECLINED') };
+window.onExternalDecline=()=>{ if(ringing){ stopRing(); N.keepScreenOn(false); N.callEnded(); addMsg('sys','BRIEFING CALL DECLINED') } };
+window.onExternalMissed=()=>{ if(ringing){ stopRing(); N.keepScreenOn(false); N.callEnded(); addMsg('sys','MISSED BRIEFING CALL · '+hm(new Date())) } };
+function handleAction(a){
+  if(a==='incoming') window.onIncomingCall();
+  else if(a==='answer'){ if(ringing) stopRing(); N.callHandled(); startCall({briefing:true}) }
+  else if(a==='call'){ if(!inCall) startCall() }
+  else if(a==='brief'){ N.clearMissed(); if(!inCall) startCall({briefing:true}) }
+}
+window.onNativeAction=()=>{ const a=N.consumeAction(); if(a) handleAction(a) };
 function startCall(opts){
   opts=opts||{};
   if(inCall) return;
@@ -882,7 +897,7 @@ function renderSettings(){
   $('#keyLabel').textContent=isGroq()?'Groq API key (free)':'Anthropic API key';$('#sKey').placeholder=isGroq()?'gsk_…':'sk-ant-…';
   $('#keyHint').textContent=isGroq()?'Free: sign up at console.groq.com, open API Keys, create a key and paste it here. No card needed; the free plan has daily limits. The key stays on this phone.':'Paid: create a key at console.anthropic.com under API Keys. The key stays on this phone.';$('#sName').value=S.name;$('#sHon').value=S.hon;$('#sUser').value=S.user;$('#sCC').value=S.cc;
   $('#sRate').value=S.rate;$('#sPitch').value=S.pitch;$('#rateV').textContent='· '+(+S.rate).toFixed(2);$('#pitchV').textContent='· '+(+S.pitch).toFixed(2);
-  $('#sSpeak').classList.toggle('on',S.speak);$('#sGreet').classList.toggle('on',S.greet);
+  $('#sSpeak').classList.toggle('on',S.speak);$('#sQuick').classList.toggle('on',!!S.quick);$('#sGreet').classList.toggle('on',S.greet);
   let voices=[];try{voices=JSON.parse(N.listVoices())}catch(e){}
   $('#sVoice').innerHTML='<option value="">System default (UK English)</option>'+voices.map(v=>`<option value="${esc(v.name)}" ${v.name===S.voice?'selected':''}>${esc(v.locale)} · ${esc(v.name)}${v.network?' (online)':''}</option>`).join('');
   const st=[['API key',curKey()?'LINKED':'MISSING',!!curKey()],['Microphone',N.hasMicPermission()?'GRANTED':'BLOCKED',N.hasMicPermission()],
@@ -903,6 +918,9 @@ $('#sProv').onchange=e=>{S.provider=e.target.value;saveSettings();renderSettings
 $('#sVoice').onchange=e=>{S.voice=e.target.value;saveSettings()};
 $('#sSpeak').onclick=()=>{S.speak=!S.speak;saveSettings();renderSettings()};
 $('#sGreet').onclick=()=>{S.greet=!S.greet;saveSettings();renderSettings()};
+$('#sQuick').onclick=()=>{S.quick=!S.quick;saveSettings();N.setQuickNotif(S.quick);renderSettings();toast(S.quick?'QUICK CALL ON':'QUICK CALL OFF')};
+$('#sRing').onclick=()=>N.previewRing();
+$('#sTestCall').onclick=()=>window.onIncomingCall();
 $('#sTest').onclick=()=>say(`${greeting()}, ${S.hon}. All systems are operational.`);
 $('#sForget').onclick=()=>{history=[];ghistory=[];save('history',[]);save('ghistory',[]);save('feed',[]);$('#feed').innerHTML='';addMsg('sys','MEMORY CLEARED');toast('MEMORY CLEARED')};
 
@@ -924,10 +942,10 @@ setInterval(()=>{const d=new Date();$('#clock').textContent=hm(d)+':'+pad(d.getS
 (function boot(){
   applyName();saveSettings();N.syncRoutine(JSON.stringify(routine));renderSettings();renderNext();renderAuth();
   load('feed',[]).forEach(m=>addMsg(m.who,m.text));
-  const incoming=N.consumeIncoming();
+  const act=N.consumeAction(); N.setQuickNotif(!!S.quick);
   addMsg('sys','SYSTEMS ONLINE · '+new Date().toLocaleDateString('en-GB',{weekday:'short',day:'numeric',month:'short'}).toUpperCase());
   if(!curKey()) addMsg('ai',`${greeting()}, ${S.hon}. Before we begin, please add a free Groq API key under System so I can think for myself.`);
-  if(incoming){ setTimeout(()=>{ ringing=false; window.onIncomingCall() },300); return }
+  if(act){ setTimeout(()=>handleAction(act),300); return }
   if(S.greet){ const today=new Date().toDateString();
     if(load('greeted','')!==today){ save('greeted',today);
       setTimeout(()=>say(`${greeting()}, ${S.hon}. All systems are online.${nextItem()?' Your next protocol is '+nextItem().title+' at '+nextItem().time+'.':''}`),900) } }
