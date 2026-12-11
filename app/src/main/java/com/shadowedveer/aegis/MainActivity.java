@@ -259,7 +259,7 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void requestPermissions() { main.post(MainActivity.this::askPermissions); }
 
-        // ---------- Claude API (only api.anthropic.com is allowed) ----------
+        // ---------- AI API (only api.anthropic.com and api.groq.com are allowed) ----------
         @JavascriptInterface
         public void httpPost(String url, String headersJson, String body, String cbId) {
             io.execute(() -> {
@@ -267,7 +267,7 @@ public class MainActivity extends Activity {
                 String resp;
                 HttpURLConnection c = null;
                 try {
-                    if (!url.startsWith("https://api.anthropic.com/")) throw new Exception("Blocked host");
+                    if (!url.startsWith("https://api.anthropic.com/") && !url.startsWith("https://api.groq.com/")) throw new Exception("Blocked host");
                     c = (HttpURLConnection) new URL(url).openConnection();
                     c.setRequestMethod("POST");
                     c.setConnectTimeout(20000);

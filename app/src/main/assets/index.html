@@ -262,9 +262,10 @@ nav button.active::before{content:"";position:absolute;top:-1px;left:25%;right:2
     <section class="view" id="v-settings">
       <div class="label">Core link</div>
       <div class="panel">
-        <div class="field"><label>Anthropic API key</label><input id="sKey" type="password" placeholder="sk-ant-…" autocomplete="off"></div>
+        <div class="field"><label>AI provider</label><select id="sProv"><option value="groq">Groq (free plan, no card needed)</option><option value="anthropic">Claude by Anthropic (paid, smartest)</option></select></div>
+        <div class="field"><label id="keyLabel">API key</label><input id="sKey" type="password" autocomplete="off"></div>
         <div class="field"><label>Model</label><input id="sModel" autocomplete="off"></div>
-        <p class="hint">Your key powers the assistant's intelligence (Claude). Create one at console.anthropic.com → API Keys. It stays on this phone.</p>
+        <p class="hint" id="keyHint"></p>
       </div>
       <div class="label">Persona</div>
       <div class="panel">
@@ -348,13 +349,16 @@ const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,6);
 const load=(k,d)=>{try{const v=localStorage.getItem('aegis.'+k);return v==null?d:JSON.parse(v)}catch(e){return d}};
 const save=(k,v)=>{try{localStorage.setItem('aegis.'+k,JSON.stringify(v))}catch(e){}};
 
-const S=Object.assign({apiKey:'',model:'claude-sonnet-5-5',name:'AEGIS',hon:'sir',user:'',rate:1.0,pitch:0.9,voice:'',speak:true,greet:true},load('settings',{}));
+const S=Object.assign({provider:'groq',groqKey:'',groqModel:'openai/gpt-oss-120b',apiKey:'',model:'claude-sonnet-5-5',name:'AEGIS',hon:'sir',user:'',rate:1.0,pitch:0.9,voice:'',speak:true,greet:true},load('settings',{}));
 let routine=load('routine',[
   {id:'r1',time:'07:00',title:'Wake up and hydrate',note:'',days:[],enabled:true},
   {id:'r2',time:'08:30',title:'Review the day\'s agenda',note:'',days:[1,2,3,4,5],enabled:true},
   {id:'r3',time:'22:30',title:'Wind down, screens off',note:'',days:[],enabled:true}]);
 let approvals=load('approvals',[]);
 let history=load('history',[]);
+let ghistory=load('ghistory',[]);
+const isGroq=()=>S.provider!=='anthropic';
+const curKey=()=>(isGroq()?S.groqKey:S.apiKey).trim();
 let unreadNotifs=0;
 const saveSettings=()=>{save('settings',S);N.setPersona(S.name,S.hon);N.setVoice(+S.rate,+S.pitch);if(S.voice)N.setVoiceName(S.voice);applyName()};
 const saveRoutine=()=>{save('routine',routine);N.syncRoutine(JSON.stringify(routine));renderRoutine();renderNext()};
@@ -546,8 +550,38 @@ function trimHistory(){
   while(history.length>40) history.shift();
   while(history.length && !(history[0].role==='user' && typeof history[0].content==='string')) history.shift();
 }
+function trimG(){
+  while(ghistory.length>16) ghistory.shift();
+  while(ghistory.length && !(ghistory[0].role==='user')) ghistory.shift();
+}
+async function askGroq(text){
+  const mark=ghistory.length;
+  ghistory.push({role:'user',content:text});
+  const tools=TOOLS.map(t=>({type:'function',function:{name:t.name,description:t.description,parameters:t.input_schema}}));
+  try{
+    for(let i=0;i<8;i++){
+      const r=await new Promise(res=>{const id='h'+uid();pendingHttp[id]=res;
+        N.httpPost('https://api.groq.com/openai/v1/chat/completions',JSON.stringify({'Authorization':'Bearer '+S.groqKey.trim(),'content-type':'application/json'}),
+          JSON.stringify({model:S.groqModel.trim()||'openai/gpt-oss-120b',max_tokens:800,messages:[{role:'system',content:systemPrompt()},...ghistory],tools,tool_choice:'auto'}),id)});
+      let data; try{data=JSON.parse(r.body)}catch(e){throw new Error('The core returned an unreadable response.')}
+      if(r.code!==200){
+        if(r.code===401) throw new Error('The Groq key was rejected. Please check it under System.');
+        if(r.code===429) throw new Error("I've reached the free plan's limit for the moment. Give me a minute and try again.");
+        throw new Error((data&&data.error&&data.error.message)||('HTTP '+r.code));
+      }
+      const m=data.choices&&data.choices[0]&&data.choices[0].message; if(!m) throw new Error('Empty response.');
+      const msg={role:'assistant',content:m.content||''}; if(m.tool_calls&&m.tool_calls.length) msg.tool_calls=m.tool_calls;
+      ghistory.push(msg);
+      if(!msg.tool_calls){ trimG(); save('ghistory',ghistory); return (m.content||'').replace(/<think>[\s\S]*?<\/think>/g,'').replace(/[*_#`>]/g,'').trim()||`Done, ${S.hon}.` }
+      for(const tc of msg.tool_calls){ setState('thinking'); let args={}; try{args=JSON.parse(tc.function.arguments||'{}')}catch(e){}
+        const out=await runTool(tc.function.name,args); ghistory.push({role:'tool',tool_call_id:tc.id,content:JSON.stringify(out)}) }
+    }
+    throw new Error('That took more steps than expected.');
+  }catch(e){ ghistory.length=mark; throw e }
+}
 async function ask(text){
-  if(!S.apiKey.trim()) throw new Error(`I need an API key to think, ${S.hon}. Please add one under System.`);
+  if(!curKey()) throw new Error(`I need an API key to think, ${S.hon}. Please add one under System.`);
+  if(isGroq()) return askGroq(text);
   const mark=history.length;
   history.push({role:'user',content:text});
   try{
@@ -632,7 +666,7 @@ $('#mDeny').onclick=()=>approvalCtx&&approvalCtx.finish(false);
 let callStart=0,callTimer=null;
 function startCall(){
   if(inCall) return;
-  if(!S.apiKey.trim()){ toast('ADD API KEY IN SYSTEM'); switchView('settings'); return }
+  if(!curKey()){ toast('ADD API KEY IN SYSTEM'); switchView('settings'); return }
   inCall=true;muted=false;noMatch=0;$('#cMute').classList.remove('muted');
   $('#call').classList.add('show');N.keepScreenOn(true);N.vibrate(30);
   callStart=Date.now();callTimer=setInterval(()=>{const s=Math.floor((Date.now()-callStart)/1000);$('#cTime').textContent=pad(Math.floor(s/60))+':'+pad(s%60)},500);
@@ -727,27 +761,33 @@ function updBadges(){const nb=$('#nBadge');nb.textContent=unreadNotifs>99?'99+':
    Settings view
    ===================================================================== */
 function renderSettings(){
-  $('#sKey').value=S.apiKey;$('#sModel').value=S.model;$('#sName').value=S.name;$('#sHon').value=S.hon;$('#sUser').value=S.user;
+  $('#sProv').value=isGroq()?'groq':'anthropic';$('#sKey').value=isGroq()?S.groqKey:S.apiKey;$('#sModel').value=isGroq()?S.groqModel:S.model;
+  $('#keyLabel').textContent=isGroq()?'Groq API key (free)':'Anthropic API key';$('#sKey').placeholder=isGroq()?'gsk_…':'sk-ant-…';
+  $('#keyHint').textContent=isGroq()?'Free: sign up at console.groq.com, open API Keys, create a key and paste it here. No card needed; the free plan has daily limits. The key stays on this phone.':'Paid: create a key at console.anthropic.com under API Keys. The key stays on this phone.';$('#sName').value=S.name;$('#sHon').value=S.hon;$('#sUser').value=S.user;
   $('#sRate').value=S.rate;$('#sPitch').value=S.pitch;$('#rateV').textContent='· '+(+S.rate).toFixed(2);$('#pitchV').textContent='· '+(+S.pitch).toFixed(2);
   $('#sSpeak').classList.toggle('on',S.speak);$('#sGreet').classList.toggle('on',S.greet);
   let voices=[];try{voices=JSON.parse(N.listVoices())}catch(e){}
   $('#sVoice').innerHTML='<option value="">System default (UK English)</option>'+voices.map(v=>`<option value="${esc(v.name)}" ${v.name===S.voice?'selected':''}>${esc(v.locale)} · ${esc(v.name)}${v.network?' (online)':''}</option>`).join('');
-  const st=[['API key',S.apiKey.trim()?'LINKED':'MISSING',!!S.apiKey.trim()],['Microphone',N.hasMicPermission()?'GRANTED':'BLOCKED',N.hasMicPermission()],
+  const st=[['API key',curKey()?'LINKED':'MISSING',!!curKey()],['Microphone',N.hasMicPermission()?'GRANTED':'BLOCKED',N.hasMicPermission()],
     ['Notification relay',N.notifAccess()?'ACTIVE':'OFFLINE',N.notifAccess()],['Exact alarms',N.canExactAlarm()?'ALLOWED':'LIMITED',N.canExactAlarm()]];
   $('#sysStatus').innerHTML=st.map((s,i)=>`<div class="stat" data-i="${i}"><b>${s[0]}</b><span class="pill ${s[2]?'ok':'bad'}">${s[1]}</span></div>`).join('');
-  $('#online').textContent=S.apiKey.trim()?'● ONLINE':'● NO CORE LINK';$('#online').classList.toggle('off',!S.apiKey.trim());
+  $('#online').textContent=curKey()?'● ONLINE':'● NO CORE LINK';$('#online').classList.toggle('off',!curKey());
 }
 $('#sysStatus').onclick=e=>{const r=e.target.closest('.stat');if(!r)return;const i=+r.dataset.i;
   if(i===0)$('#sKey').focus();if(i===1)N.requestPermissions();if(i===2)N.openNotifAccess();if(i===3)N.openExactAlarmSettings()};
-[['#sKey','apiKey'],['#sModel','model'],['#sName','name'],['#sHon','hon'],['#sUser','user']].forEach(([sel,k])=>$(sel).addEventListener('change',e=>{
-  let v=e.target.value.trim();if(!v&&k==='name')v='AEGIS';if(!v&&k==='hon')v='sir';if(!v&&k==='model')v='claude-sonnet-5-5';S[k]=v;saveSettings();renderSettings();toast('SAVED')}));
+[['#sKey','key'],['#sModel','mdl'],['#sName','name'],['#sHon','hon'],['#sUser','user']].forEach(([sel,k])=>$(sel).addEventListener('change',e=>{
+  let v=e.target.value.trim();if(!v&&k==='name')v='AEGIS';if(!v&&k==='hon')v='sir';
+  if(k==='key')k=isGroq()?'groqKey':'apiKey';
+  if(k==='mdl'){k=isGroq()?'groqModel':'model';if(!v)v=isGroq()?'openai/gpt-oss-120b':'claude-sonnet-5-5'}
+  S[k]=v;saveSettings();renderSettings();toast('SAVED')}));
 $('#sRate').oninput=e=>{S.rate=+e.target.value;$('#rateV').textContent='· '+S.rate.toFixed(2);saveSettings()};
 $('#sPitch').oninput=e=>{S.pitch=+e.target.value;$('#pitchV').textContent='· '+S.pitch.toFixed(2);saveSettings()};
+$('#sProv').onchange=e=>{S.provider=e.target.value;saveSettings();renderSettings();toast(isGroq()?'GROQ SELECTED':'CLAUDE SELECTED')};
 $('#sVoice').onchange=e=>{S.voice=e.target.value;saveSettings()};
 $('#sSpeak').onclick=()=>{S.speak=!S.speak;saveSettings();renderSettings()};
 $('#sGreet').onclick=()=>{S.greet=!S.greet;saveSettings();renderSettings()};
 $('#sTest').onclick=()=>say(`${greeting()}, ${S.hon}. All systems are operational.`);
-$('#sForget').onclick=()=>{history=[];save('history',[]);save('feed',[]);$('#feed').innerHTML='';addMsg('sys','MEMORY CLEARED');toast('MEMORY CLEARED')};
+$('#sForget').onclick=()=>{history=[];ghistory=[];save('history',[]);save('ghistory',[]);save('feed',[]);$('#feed').innerHTML='';addMsg('sys','MEMORY CLEARED');toast('MEMORY CLEARED')};
 
 /* =====================================================================
    Navigation & lifecycle
@@ -768,7 +808,7 @@ setInterval(()=>{const d=new Date();$('#clock').textContent=hm(d)+':'+pad(d.getS
   applyName();saveSettings();N.syncRoutine(JSON.stringify(routine));renderSettings();renderNext();renderAuth();
   load('feed',[]).forEach(m=>addMsg(m.who,m.text));
   addMsg('sys','SYSTEMS ONLINE · '+new Date().toLocaleDateString('en-GB',{weekday:'short',day:'numeric',month:'short'}).toUpperCase());
-  if(!S.apiKey.trim()) addMsg('ai',`${greeting()}, ${S.hon}. Before we begin, please add your Anthropic API key under System so I can think for myself.`);
+  if(!curKey()) addMsg('ai',`${greeting()}, ${S.hon}. Before we begin, please add a free Groq API key under System so I can think for myself.`);
   if(S.greet){ const today=new Date().toDateString();
     if(load('greeted','')!==today){ save('greeted',today);
       setTimeout(()=>say(`${greeting()}, ${S.hon}. All systems are online.${nextItem()?' Your next protocol is '+nextItem().title+' at '+nextItem().time+'.':''}`),900) } }
