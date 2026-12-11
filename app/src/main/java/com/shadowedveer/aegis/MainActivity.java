@@ -1,0 +1,395 @@
+package com.shadowedveer.aegis;
+
+import android.app.Activity;
+import android.app.AlarmManager;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
+import android.graphics.Color;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
+import android.provider.Settings;
+import android.speech.RecognitionListener;
+import android.speech.RecognizerIntent;
+import android.speech.SpeechRecognizer;
+import android.speech.tts.TextToSpeech;
+import android.speech.tts.UtteranceProgressListener;
+import android.speech.tts.Voice;
+import android.view.WindowManager;
+import android.webkit.JavascriptInterface;
+import android.webkit.WebChromeClient;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+public class MainActivity extends Activity {
+
+    static volatile MainActivity instance;
+
+    private WebView web;
+    private TextToSpeech tts;
+    private volatile boolean ttsReady = false;
+    private String pendingSpeakText = null;
+    private String pendingSpeakId = null;
+    private SpeechRecognizer recognizer;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final ExecutorService io = Executors.newCachedThreadPool();
+    private long lastRms = 0;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        instance = this;
+        Scheduler.ensureChannel(this);
+
+        web = new WebView(this);
+        web.setBackgroundColor(Color.BLACK);
+        WebSettings s = web.getSettings();
+        s.setJavaScriptEnabled(true);
+        s.setDomStorageEnabled(true);
+        s.setMediaPlaybackRequiresUserGesture(false);
+        s.setTextZoom(100);
+        web.setWebViewClient(new WebViewClient());
+        web.setWebChromeClient(new WebChromeClient());
+        web.addJavascriptInterface(new Bridge(), "Native");
+        web.loadUrl("file:///android_asset/index.html");
+        setContentView(web);
+
+        tts = new TextToSpeech(this, status -> {
+            if (status != TextToSpeech.SUCCESS) return;
+            tts.setLanguage(Locale.UK);
+            tts.setPitch(0.9f);
+            tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+                @Override public void onStart(String id) { js("window.onTtsStart&&onTtsStart(" + q(id) + ")"); }
+                @Override public void onDone(String id) { js("window.onTtsDone&&onTtsDone(" + q(id) + ")"); }
+                @Override public void onError(String id) { js("window.onTtsDone&&onTtsDone(" + q(id) + ")"); }
+            });
+            ttsReady = true;
+            if (pendingSpeakText != null) {
+                speakNow(pendingSpeakText, pendingSpeakId);
+                pendingSpeakText = null;
+                pendingSpeakId = null;
+            }
+        });
+
+        askPermissions();
+    }
+
+    private void askPermissions() {
+        List<String> need = new ArrayList<>();
+        if (checkSelfPermission("android.permission.RECORD_AUDIO") != PackageManager.PERMISSION_GRANTED) {
+            need.add("android.permission.RECORD_AUDIO");
+        }
+        if (Build.VERSION.SDK_INT >= 33 &&
+                checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) {
+            need.add("android.permission.POST_NOTIFICATIONS");
+        }
+        if (!need.isEmpty()) requestPermissions(need.toArray(new String[0]), 1);
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        js("window.onPermissions&&onPermissions()");
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        instance = this;
+        js("window.onResumeApp&&onResumeApp()");
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (instance == this) instance = null;
+        if (tts != null) tts.shutdown();
+        if (recognizer != null) recognizer.destroy();
+        io.shutdownNow();
+        super.onDestroy();
+    }
+
+    void js(final String code) {
+        main.post(() -> { if (web != null) web.evaluateJavascript(code, null); });
+    }
+
+    static String q(String s) { return JSONObject.quote(s == null ? "" : s); }
+
+    private void speakNow(String text, String id) {
+        int max = TextToSpeech.getMaxSpeechInputLength() - 10;
+        if (text.length() > max) text = text.substring(0, max);
+        tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, id);
+    }
+
+    private void beginListening() {
+        if (checkSelfPermission("android.permission.RECORD_AUDIO") != PackageManager.PERMISSION_GRANTED) {
+            askPermissions();
+            js("window.onSpeechError&&onSpeechError(9)");
+            return;
+        }
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            js("window.onSpeechError&&onSpeechError(-1)");
+            return;
+        }
+        if (tts != null) tts.stop();
+        if (recognizer == null) {
+            recognizer = SpeechRecognizer.createSpeechRecognizer(this);
+            recognizer.setRecognitionListener(new RecognitionListener() {
+                @Override public void onReadyForSpeech(Bundle b) { js("window.onSpeechState&&onSpeechState('listening')"); }
+                @Override public void onBeginningOfSpeech() { js("window.onSpeechState&&onSpeechState('hearing')"); }
+                @Override public void onRmsChanged(float rms) {
+                    long now = System.currentTimeMillis();
+                    if (now - lastRms > 70) { lastRms = now; js("window.onRms&&onRms(" + rms + ")"); }
+                }
+                @Override public void onBufferReceived(byte[] buffer) { }
+                @Override public void onEndOfSpeech() { js("window.onSpeechState&&onSpeechState('processing')"); }
+                @Override public void onError(int error) { js("window.onSpeechError&&onSpeechError(" + error + ")"); }
+                @Override public void onResults(Bundle results) {
+                    ArrayList<String> r = results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+                    String text = (r != null && !r.isEmpty()) ? r.get(0) : "";
+                    js("window.onSpeech&&onSpeech(" + q(text) + ")");
+                }
+                @Override public void onPartialResults(Bundle partial) {
+                    ArrayList<String> r = partial.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+                    if (r != null && !r.isEmpty()) js("window.onPartial&&onPartial(" + q(r.get(0)) + ")");
+                }
+                @Override public void onEvent(int eventType, Bundle params) { }
+            });
+        }
+        Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+        i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+        i.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
+        i.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1);
+        i.putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, getPackageName());
+        try {
+            recognizer.startListening(i);
+        } catch (Exception e) {
+            js("window.onSpeechError&&onSpeechError(5)");
+        }
+    }
+
+    /** Everything the HUD (index.html) can ask the phone to do. */
+    class Bridge {
+
+        // ---------- Voice out ----------
+        @JavascriptInterface
+        public void speak(String text, String id) {
+            main.post(() -> {
+                if (!ttsReady) { pendingSpeakText = text; pendingSpeakId = id; return; }
+                speakNow(text, id);
+            });
+        }
+
+        @JavascriptInterface
+        public void stopSpeaking() { main.post(() -> { if (tts != null) tts.stop(); }); }
+
+        @JavascriptInterface
+        public void setVoice(float rate, float pitch) {
+            main.post(() -> { if (tts != null) { tts.setSpeechRate(rate); tts.setPitch(pitch); } });
+        }
+
+        @JavascriptInterface
+        public String listVoices() {
+            JSONArray a = new JSONArray();
+            try {
+                if (ttsReady && tts.getVoices() != null) {
+                    for (Voice v : tts.getVoices()) {
+                        if (v.getLocale() != null && "en".equals(v.getLocale().getLanguage())) {
+                            JSONObject o = new JSONObject();
+                            o.put("name", v.getName());
+                            o.put("locale", v.getLocale().toString());
+                            o.put("network", v.isNetworkConnectionRequired());
+                            a.put(o);
+                        }
+                    }
+                }
+            } catch (Exception ignored) { }
+            return a.toString();
+        }
+
+        @JavascriptInterface
+        public void setVoiceName(String name) {
+            main.post(() -> {
+                try {
+                    if (!ttsReady || tts.getVoices() == null) return;
+                    for (Voice v : tts.getVoices()) {
+                        if (v.getName().equals(name)) { tts.setVoice(v); return; }
+                    }
+                } catch (Exception ignored) { }
+            });
+        }
+
+        // ---------- Voice in ----------
+        @JavascriptInterface
+        public void startListening() { main.post(MainActivity.this::beginListening); }
+
+        @JavascriptInterface
+        public void stopListening() { main.post(() -> { if (recognizer != null) recognizer.stopListening(); }); }
+
+        @JavascriptInterface
+        public void cancelListening() { main.post(() -> { if (recognizer != null) recognizer.cancel(); }); }
+
+        @JavascriptInterface
+        public boolean hasMicPermission() {
+            return checkSelfPermission("android.permission.RECORD_AUDIO") == PackageManager.PERMISSION_GRANTED;
+        }
+
+        @JavascriptInterface
+        public void requestPermissions() { main.post(MainActivity.this::askPermissions); }
+
+        // ---------- Claude API (only api.anthropic.com is allowed) ----------
+        @JavascriptInterface
+        public void httpPost(String url, String headersJson, String body, String cbId) {
+            io.execute(() -> {
+                int code = 0;
+                String resp;
+                HttpURLConnection c = null;
+                try {
+                    if (!url.startsWith("https://api.anthropic.com/")) throw new Exception("Blocked host");
+                    c = (HttpURLConnection) new URL(url).openConnection();
+                    c.setRequestMethod("POST");
+                    c.setConnectTimeout(20000);
+                    c.setReadTimeout(120000);
+                    c.setDoOutput(true);
+                    JSONObject h = new JSONObject(headersJson);
+                    Iterator<String> keys = h.keys();
+                    while (keys.hasNext()) { String k = keys.next(); c.setRequestProperty(k, h.getString(k)); }
+                    byte[] out = body.getBytes(StandardCharsets.UTF_8);
+                    try (OutputStream os = c.getOutputStream()) { os.write(out); }
+                    code = c.getResponseCode();
+                    InputStream is = code >= 400 ? c.getErrorStream() : c.getInputStream();
+                    resp = is == null ? "" : readAll(is);
+                } catch (Exception e) {
+                    resp = "{\"error\":{\"message\":" + q("Network error: " + e.getMessage()) + "}}";
+                } finally {
+                    if (c != null) c.disconnect();
+                }
+                js("window.__http&&__http(" + q(cbId) + "," + code + "," + q(resp) + ")");
+            });
+        }
+
+        // ---------- Notifications ----------
+        @JavascriptInterface
+        public String getNotifications() { return NotifStore.load(MainActivity.this).toString(); }
+
+        @JavascriptInterface
+        public void clearNotifications() { NotifStore.clear(MainActivity.this); }
+
+        @JavascriptInterface
+        public boolean notifAccess() {
+            String flat = Settings.Secure.getString(getContentResolver(), "enabled_notification_listeners");
+            return flat != null && flat.contains(getPackageName());
+        }
+
+        @JavascriptInterface
+        public void openNotifAccess() {
+            Intent i = new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS);
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+        }
+
+        // ---------- Routine / reminders ----------
+        @JavascriptInterface
+        public void syncRoutine(String json) {
+            Scheduler.save(MainActivity.this, json);
+            Scheduler.scheduleAll(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public void setPersona(String assistantName, String honorific) {
+            getSharedPreferences(Scheduler.PREFS, MODE_PRIVATE).edit()
+                    .putString("assistant", assistantName)
+                    .putString("honorific", honorific)
+                    .apply();
+        }
+
+        @JavascriptInterface
+        public boolean canExactAlarm() {
+            if (Build.VERSION.SDK_INT < 31) return true;
+            AlarmManager am = (AlarmManager) getSystemService(Context.ALARM_SERVICE);
+            return am.canScheduleExactAlarms();
+        }
+
+        @JavascriptInterface
+        public void openExactAlarmSettings() {
+            if (Build.VERSION.SDK_INT < 31) return;
+            Intent i = new Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:" + getPackageName()));
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+        }
+
+        // ---------- Device ----------
+        @JavascriptInterface
+        public void vibrate(int ms) {
+            try {
+                Vibrator v = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
+                if (v != null) v.vibrate(VibrationEffect.createOneShot(ms, VibrationEffect.DEFAULT_AMPLITUDE));
+            } catch (Exception ignored) { }
+        }
+
+        @JavascriptInterface
+        public void keepScreenOn(boolean on) {
+            main.post(() -> {
+                if (on) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            });
+        }
+
+        @JavascriptInterface
+        public String launchApp(String name) {
+            try {
+                PackageManager pm = getPackageManager();
+                Intent i = new Intent(Intent.ACTION_MAIN);
+                i.addCategory(Intent.CATEGORY_LAUNCHER);
+                List<ResolveInfo> list = pm.queryIntentActivities(i, 0);
+                String target = name.toLowerCase(Locale.ROOT).trim();
+                ResolveInfo best = null;
+                int bestScore = 0;
+                for (ResolveInfo r : list) {
+                    String label = r.loadLabel(pm).toString().toLowerCase(Locale.ROOT);
+                    int score = label.equals(target) ? 3 : label.startsWith(target) ? 2 : label.contains(target) ? 1 : 0;
+                    if (score > bestScore) { best = r; bestScore = score; }
+                }
+                if (best == null) return "";
+                Intent li = pm.getLaunchIntentForPackage(best.activityInfo.packageName);
+                if (li == null) return "";
+                li.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(li);
+                return best.loadLabel(pm).toString();
+            } catch (Exception e) {
+                return "";
+            }
+        }
+    }
+
+    private static String readAll(InputStream is) throws Exception {
+        ByteArrayOutputStream bo = new ByteArrayOutputStream();
+        byte[] buf = new byte[8192];
+        int n;
+        while ((n = is.read(buf)) > 0) bo.write(buf, 0, n);
+        is.close();
+        return bo.toString("UTF-8");
+    }
+}
