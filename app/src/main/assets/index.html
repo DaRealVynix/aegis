@@ -272,7 +272,7 @@ nav button.active::before{content:"";position:absolute;top:-1px;left:25%;right:2
     <!-- APPROVALS -->
     <section class="view" id="v-auth">
       <div class="label">Authorization log</div>
-      <p class="hint" style="margin:-4px 0 12px">Anything that changes something — routine edits, opening apps, clearing data, or any decision you ask me to clear with you — waits here for your sign-off.</p>
+      <p class="hint" style="margin:-4px 0 12px">Anything that changes something — routine edits, calls, texts, WhatsApp, opening apps, clearing data, or any decision you ask me to clear with you — waits here for your sign-off. Searches on YouTube and Google open straight away.</p>
       <div id="authList"></div>
     </section>
 
@@ -366,7 +366,7 @@ const N = window.Native || (function mock(){
     httpPost:(u,h,b,id)=>fetch(u,{method:'POST',headers:Object.assign(JSON.parse(h),{'anthropic-dangerous-direct-browser-access':'true'}),body:b})
       .then(async r=>window.__http(id,r.status,await r.text())).catch(e=>window.__http(id,0,JSON.stringify({error:{message:String(e)}}))),
     getNotifications:()=>JSON.stringify(demo),clearNotifications(){demo.length=0},notifAccess:()=>false,openNotifAccess(){},
-    syncRoutine(){},setPersona(){},consumeIncoming:()=>false,startRinging(){},stopRinging(){},callEnded(){},canFullScreen:()=>true,openFullScreenSettings(){},hasPerm:()=>true,askPerm(){},findContacts:q=>JSON.stringify([{name:'Preston',number:'07700 900123'}].filter(c=>c.name.toLowerCase().includes(q.toLowerCase()))),placeCall:()=>'calling',sendSms:()=>'sent',whatsappMessage:()=>'opened',whatsappCall:()=>'calling Preston',canExactAlarm:()=>true,openExactAlarmSettings(){},vibrate(){},keepScreenOn(){},launchApp:()=>''};
+    syncRoutine(){},setPersona(){},consumeIncoming:()=>false,startRinging(){},stopRinging(){},callEnded(){},canFullScreen:()=>true,openFullScreenSettings(){},hasPerm:()=>true,askPerm(){},findContacts:q=>JSON.stringify([{name:'Preston',number:'07700 900123'}].filter(c=>c.name.toLowerCase().includes(q.toLowerCase()))),placeCall:()=>'calling',sendSms:()=>'sent',whatsappMessage:()=>'opened',whatsappCall:()=>'calling Preston',youtube:()=>'youtube_search_opened',googleSearch:()=>'opened',canExactAlarm:()=>true,openExactAlarmSettings(){},vibrate(){},keepScreenOn(){},launchApp:()=>''};
 })();
 
 /* =====================================================================
@@ -524,6 +524,8 @@ const TOOLS=[
  {name:'send_sms',description:'Send a normal SMS text message to a contact name or number. Sent directly after the user authorizes it. Write the message exactly as it should be sent.',input_schema:{type:'object',properties:{to:{type:'string'},message:{type:'string'}},required:['to','message']}},
  {name:'whatsapp_message',description:'Prepare a WhatsApp message to a contact name or number: opens the WhatsApp chat with the text already typed; the user taps send. Requires authorization.',input_schema:{type:'object',properties:{to:{type:'string'},message:{type:'string'}},required:['to','message']}},
  {name:'whatsapp_call',description:'Start a WhatsApp voice or video call with a saved contact (by name). Requires authorization.',input_schema:{type:'object',properties:{to:{type:'string',description:'Contact name as saved in the phone'},video:{type:'boolean'}},required:['to']}},
+ {name:'youtube',description:'Search YouTube on the phone. kind "music" plays the song or artist in YouTube Music when installed (otherwise opens YouTube search); kind "video" opens YouTube search results for videos.',input_schema:{type:'object',properties:{query:{type:'string'},kind:{type:'string',enum:['music','video']}},required:['query']}},
+ {name:'google_search',description:'Open a Google search on the phone for the given query, so the user can see the results.',input_schema:{type:'object',properties:{query:{type:'string'}},required:['query']}},
  {name:'request_approval',description:'Formally ask the user to approve or deny something before you proceed. Use whenever the user asks you to get their sign-off, or before acting on a consequential decision. Returns approved or denied.',
    input_schema:{type:'object',properties:{action:{type:'string',description:'Short title of what needs approval'},details:{type:'string',description:'One or two sentences of context'}},required:['action']}}
 ];
@@ -534,9 +536,9 @@ function systemPrompt(){
 Personality: calm, composed, impeccably professional and loyal, with a dry, understated British wit. Always address the user as "${S.hon}".
 Your replies are usually spoken aloud: keep them concise (one to three sentences unless asked for detail), natural to hear, with no markdown, lists, symbols or emoji.
 Current local time: ${now.toLocaleString('en-GB',{weekday:'long',day:'numeric',month:'long',year:'numeric',hour:'2-digit',minute:'2-digit'})}.
-You can make normal phone calls, send SMS texts, prepare WhatsApp messages (the chat opens with the text typed and the user taps send), start WhatsApp voice or video calls, find contacts, read and manage the daily routine (including scheduled briefing calls, where you ring the user at a set time), read the phone's captured notifications, open apps, and request formal approval. Tools that change anything trigger an authorization prompt automatically, so simply call them. If a result says denied, acknowledge it gracefully and do not retry.
+You can play music or search videos on YouTube, open Google searches, make normal phone calls, send SMS texts, prepare WhatsApp messages (the chat opens with the text typed and the user taps send), start WhatsApp voice or video calls, find contacts, read and manage the daily routine (including scheduled briefing calls, where you ring the user at a set time), read the phone's captured notifications, open apps, and request formal approval. Tools that change anything trigger an authorization prompt automatically, so simply call them. If a result says denied, acknowledge it gracefully and do not retry.
 For a daily briefing: greet for the time of day, state the date, summarise what remains on today's routine and anything notable in recent notifications, then offer assistance.
-Before calling or messaging, make sure you know exactly who and what; if a contact is ambiguous, ask. Draft messages in the user's voice, not yours, unless asked. You cannot browse the web; say so plainly if asked.`;
+Before calling or messaging, make sure you know exactly who and what; if a contact is ambiguous, ask. Draft messages in the user's voice, not yours, unless asked. You cannot read web pages yourself: for current facts, open a Google search for the user rather than guessing. When you open YouTube or Google, keep your spoken reply to a few words.`;
 }
 
 const permWaiters=[];
@@ -621,6 +623,17 @@ async function runTool(name,input){
       const ok=await requestApproval(`WhatsApp ${input.video?'video':'voice'} call to ${input.to}`,'The call will start in WhatsApp.'); if(!ok) return {status:'denied'};
       if(inCall) endCall();
       return {status:N.whatsappCall(input.to||'',!!input.video)};
+    }
+    case 'youtube':{
+      if(inCall) endCall();
+      const music=input.kind==='music';
+      addMsg('sys',(music?'MUSIC · ':'YOUTUBE · ')+String(input.query||'').toUpperCase());
+      return {status:N.youtube(String(input.query||''),music)};
+    }
+    case 'google_search':{
+      if(inCall) endCall();
+      addMsg('sys','GOOGLE · '+String(input.query||'').toUpperCase());
+      return {status:N.googleSearch(String(input.query||''))};
     }
     case 'request_approval':{
       const ok=await requestApproval(input.action||'Approval',input.details||''); return {status:ok?'approved':'denied'};

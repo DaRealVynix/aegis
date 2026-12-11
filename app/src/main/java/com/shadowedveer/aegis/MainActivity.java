@@ -7,6 +7,8 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.app.NotificationManager;
+import android.app.SearchManager;
+import android.provider.MediaStore;
 import android.database.Cursor;
 import android.provider.ContactsContract;
 import android.telephony.SmsManager;
@@ -481,6 +483,59 @@ public class MainActivity extends Activity {
                 return "calling " + who;
             } catch (Exception e) {
                 return "error: " + e.getMessage();
+            }
+        }
+
+        // ---------- YouTube & Google ----------
+        private boolean installed(String pkg) {
+            try { getPackageManager().getPackageInfo(pkg, 0); return true; } catch (Exception e) { return false; }
+        }
+
+        private void openUrl(String url) {
+            Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+        }
+
+        @JavascriptInterface
+        public String youtube(String query, boolean music) {
+            String web = "https://www.youtube.com/results?search_query=" + Uri.encode(query);
+            try {
+                if (music && installed("com.google.android.apps.youtube.music")) {
+                    Intent i = new Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH);
+                    i.setPackage("com.google.android.apps.youtube.music");
+                    i.putExtra(SearchManager.QUERY, query);
+                    i.putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*");
+                    i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(i);
+                    return "playing_in_youtube_music";
+                }
+                if (installed("com.google.android.youtube")) {
+                    Intent i = new Intent(Intent.ACTION_SEARCH);
+                    i.setPackage("com.google.android.youtube");
+                    i.putExtra("query", query);
+                    i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(i);
+                    return "youtube_search_opened";
+                }
+                openUrl(web);
+                return "opened_in_browser";
+            } catch (Exception e) {
+                try { openUrl(web); return "opened_in_browser"; } catch (Exception e2) { return "error: " + e2.getMessage(); }
+            }
+        }
+
+        @JavascriptInterface
+        public String googleSearch(String query) {
+            try {
+                Intent i = new Intent(Intent.ACTION_WEB_SEARCH);
+                i.putExtra(SearchManager.QUERY, query);
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(i);
+                return "opened";
+            } catch (Exception e) {
+                try { openUrl("https://www.google.com/search?q=" + Uri.encode(query)); return "opened_in_browser"; }
+                catch (Exception e2) { return "error: " + e2.getMessage(); }
             }
         }
 
