@@ -7,6 +7,9 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.app.NotificationManager;
+import android.database.Cursor;
+import android.provider.ContactsContract;
+import android.telephony.SmsManager;
 import android.graphics.Color;
 import android.media.Ringtone;
 import android.media.RingtoneManager;
@@ -373,6 +376,114 @@ public class MainActivity extends Activity {
             startActivity(i);
         }
 
+        // ---------- Calls & messages (the HUD asks for approval before any of these) ----------
+        @JavascriptInterface
+        public boolean hasPerm(String p) { return checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED; }
+
+        @JavascriptInterface
+        public void askPerm(String p) { main.post(() -> MainActivity.this.requestPermissions(new String[]{p}, 2)); }
+
+        @JavascriptInterface
+        public String findContacts(String query) {
+            JSONArray out = new JSONArray();
+            if (checkSelfPermission("android.permission.READ_CONTACTS") != PackageManager.PERMISSION_GRANTED) return out.toString();
+            String[] proj = {ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME, ContactsContract.CommonDataKinds.Phone.NUMBER};
+            List<String> seen = new ArrayList<>();
+            try (Cursor c = getContentResolver().query(ContactsContract.CommonDataKinds.Phone.CONTENT_URI, proj,
+                    ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME + " LIKE ?", new String[]{"%" + query.trim() + "%"},
+                    ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME + " ASC")) {
+                while (c != null && c.moveToNext() && out.length() < 8) {
+                    String name = c.getString(0), num = c.getString(1);
+                    if (num == null) continue;
+                    String key = name + "|" + num.replaceAll("[^0-9+]", "");
+                    if (seen.contains(key)) continue;
+                    seen.add(key);
+                    JSONObject o = new JSONObject();
+                    o.put("name", name);
+                    o.put("number", num);
+                    out.put(o);
+                }
+            } catch (Exception ignored) { }
+            return out.toString();
+        }
+
+        @JavascriptInterface
+        public String placeCall(String number) {
+            try {
+                Uri u = Uri.parse("tel:" + Uri.encode(number));
+                boolean can = checkSelfPermission("android.permission.CALL_PHONE") == PackageManager.PERMISSION_GRANTED;
+                Intent i = new Intent(can ? Intent.ACTION_CALL : Intent.ACTION_DIAL, u);
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(i);
+                return can ? "calling" : "dialer_opened";
+            } catch (Exception e) {
+                return "error: " + e.getMessage();
+            }
+        }
+
+        @JavascriptInterface
+        public String sendSms(String number, String text) {
+            if (checkSelfPermission("android.permission.SEND_SMS") != PackageManager.PERMISSION_GRANTED) return "permission_needed";
+            try {
+                SmsManager sm = Build.VERSION.SDK_INT >= 31 ? getSystemService(SmsManager.class) : SmsManager.getDefault();
+                ArrayList<String> parts = sm.divideMessage(text);
+                sm.sendMultipartTextMessage(number, null, parts, null, null);
+                return "sent";
+            } catch (Exception e) {
+                return "error: " + e.getMessage();
+            }
+        }
+
+        private String whatsappPkg() {
+            PackageManager pm = getPackageManager();
+            for (String p : new String[]{"com.whatsapp", "com.whatsapp.w4b"}) {
+                try { pm.getPackageInfo(p, 0); return p; } catch (Exception ignored) { }
+            }
+            return null;
+        }
+
+        @JavascriptInterface
+        public String whatsappMessage(String number, String text, String countryCode) {
+            String pkg = whatsappPkg();
+            if (pkg == null) return "not_installed";
+            try {
+                String n = intl(number, countryCode);
+                Intent i = new Intent(Intent.ACTION_VIEW,
+                        Uri.parse("https://api.whatsapp.com/send?phone=" + n + "&text=" + Uri.encode(text)));
+                i.setPackage(pkg);
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(i);
+                return "opened";
+            } catch (Exception e) {
+                return "error: " + e.getMessage();
+            }
+        }
+
+        @JavascriptInterface
+        public String whatsappCall(String name, boolean video) {
+            String pkg = whatsappPkg();
+            if (pkg == null) return "not_installed";
+            if (checkSelfPermission("android.permission.READ_CONTACTS") != PackageManager.PERMISSION_GRANTED) return "permission_needed";
+            String mime = video ? "vnd.android.cursor.item/vnd.com.whatsapp.video.call"
+                                : "vnd.android.cursor.item/vnd.com.whatsapp.voip.call";
+            try (Cursor c = getContentResolver().query(ContactsContract.Data.CONTENT_URI,
+                    new String[]{ContactsContract.Data._ID, ContactsContract.Data.DISPLAY_NAME},
+                    ContactsContract.Data.MIMETYPE + "=? AND " + ContactsContract.Data.DISPLAY_NAME + " LIKE ?",
+                    new String[]{mime, "%" + name.trim() + "%"}, ContactsContract.Data.DISPLAY_NAME + " ASC")) {
+                if (c == null || !c.moveToFirst()) return "not_found";
+                long id = c.getLong(0);
+                String who = c.getString(1);
+                Intent i = new Intent(Intent.ACTION_VIEW);
+                i.setDataAndType(Uri.parse("content://com.android.contacts/data/" + id), mime);
+                i.setPackage(pkg);
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(i);
+                return "calling " + who;
+            } catch (Exception e) {
+                return "error: " + e.getMessage();
+            }
+        }
+
         // ---------- Briefing calls ----------
         @JavascriptInterface
         public boolean consumeIncoming() { boolean p = pendingIncoming; pendingIncoming = false; return p; }
@@ -467,6 +578,18 @@ public class MainActivity extends Activity {
                 return "";
             }
         }
+    }
+
+    /** 07123 456789 + "44" -> 447123456789 (WhatsApp wants full international digits). */
+    static String intl(String number, String cc) {
+        String n = number.trim();
+        boolean plus = n.startsWith("+");
+        String d = n.replaceAll("[^0-9]", "");
+        if (plus) return d;
+        if (d.startsWith("00")) return d.substring(2);
+        String code = cc == null ? "" : cc.replaceAll("[^0-9]", "");
+        if (d.startsWith("0") && !code.isEmpty()) return code + d.substring(1);
+        return d;
     }
 
     private static String readAll(InputStream is) throws Exception {
