@@ -375,7 +375,7 @@ const N = window.Native || (function mock(){
     httpPost:(u,h,b,id)=>fetch(u,{method:'POST',headers:Object.assign(JSON.parse(h),{'anthropic-dangerous-direct-browser-access':'true'}),body:b})
       .then(async r=>window.__http(id,r.status,await r.text())).catch(e=>window.__http(id,0,JSON.stringify({error:{message:String(e)}}))),
     getNotifications:()=>JSON.stringify(demo),clearNotifications(){demo.length=0},notifAccess:()=>false,openNotifAccess(){},
-    syncRoutine(){},setPersona(){},consumeAction:()=>'',callHandled(){},callMissed(){},clearMissed(){},setQuickNotif(){},previewRing(){},setWake(){},wakeStatus:()=>'listening',wakeHeard:()=>'hey aegis|3',wakeHold(){},canOverlay:()=>false,openOverlaySettings(){},startRinging(){},stopRinging(){},callEnded(){},canFullScreen:()=>true,openFullScreenSettings(){},hasPerm:()=>true,askPerm(){},findContacts:q=>JSON.stringify([{name:'Preston',number:'07700 900123'}].filter(c=>c.name.toLowerCase().includes(q.toLowerCase()))),placeCall:()=>'calling',sendSms:()=>'sent',whatsappMessage:()=>'opened',whatsappCall:()=>'calling Preston',youtube:()=>'youtube_search_opened',googleSearch:()=>'opened',canExactAlarm:()=>true,openExactAlarmSettings(){},vibrate(){},keepScreenOn(){},launchApp:()=>''};
+    syncRoutine(){},setPersona(){},consumeAction:()=>'',callHandled(){},callMissed(){},clearMissed(){},setQuickNotif(){},previewRing(){},setWake(){},wakeStatus:()=>'listening',wakeHeard:()=>'hey aegis|3',wakeHold(){},canOverlay:()=>false,openOverlaySettings(){},batteryUnrestricted:()=>false,openBatterySettings(){},startRinging(){},stopRinging(){},callEnded(){},canFullScreen:()=>true,openFullScreenSettings(){},hasPerm:()=>true,askPerm(){},findContacts:q=>JSON.stringify([{name:'Preston',number:'07700 900123'}].filter(c=>c.name.toLowerCase().includes(q.toLowerCase()))),placeCall:()=>'calling',sendSms:()=>'sent',whatsappMessage:()=>'opened',whatsappCall:()=>'calling Preston',youtube:()=>'youtube_search_opened',googleSearch:()=>'opened',canExactAlarm:()=>true,openExactAlarmSettings(){},vibrate(){},keepScreenOn(){},launchApp:()=>''};
 })();
 
 /* =====================================================================
@@ -844,7 +844,7 @@ function openForm(item){editId=item?item.id:null;$('#rTime').value=item?item.tim
   formDays=item?[...(item.days||[])]:[];renderDays();formCall=item?item.kind==='briefing':false;$('#rCall').classList.toggle('on',formCall);$('#routineForm').style.display='block';$('#rAdd').style.display='none';$('#v-routine').scrollTop=0}
 function closeForm(){$('#routineForm').style.display='none';$('#rAdd').style.display=''}
 $('#rAdd').onclick=()=>openForm(null);
-$('#rAddCall').onclick=()=>{openForm(null);formCall=true;$('#rCall').classList.add('on');$('#rTitle').value='Notifications briefing';$('#rTime').value='08:00'};
+$('#rAddCall').onclick=()=>{checkCallSetup();openForm(null);formCall=true;$('#rCall').classList.add('on');$('#rTitle').value='Notifications briefing';$('#rTime').value='08:00'};
 $('#rCall').onclick=()=>{formCall=!formCall;$('#rCall').classList.toggle('on',formCall);if(formCall&&!$('#rTitle').value.trim())$('#rTitle').value='Notifications briefing'};
 $('#rTestCall').onclick=()=>onIncomingCall();
 $('#rCancel').onclick=closeForm;
@@ -852,7 +852,17 @@ $('#rSave').onclick=()=>{const title=$('#rTitle').value.trim(),time=$('#rTime').
   const kind=formCall?'briefing':'reminder';
   if(editId){const r=routine.find(x=>x.id===editId);Object.assign(r,{title,time,note:$('#rNote').value.trim(),days:formDays,kind})}
   else routine.push({id:uid(),title,time,note:$('#rNote').value.trim(),days:formDays,enabled:true,kind});
-  saveRoutine();closeForm();toast('PROTOCOL SAVED')};
+  saveRoutine();closeForm();toast('PROTOCOL SAVED');if(kind==='briefing')checkCallSetup()};
+function checkCallSetup(silent){
+  const miss=[];
+  if(!N.canOverlay()) miss.push('“Display over other apps”');
+  if(!N.batteryUnrestricted()) miss.push('“Battery: unrestricted”');
+  if(!N.canFullScreen()) miss.push('“Calls over lock screen”');
+  if(!N.canExactAlarm()) miss.push('“Exact alarms”');
+  if(miss.length&&!silent) addMsg('ai',`So I can ring you on top of anything, ${S.hon}, please allow ${miss.join(', ')} under System status. Tap each one there.`);
+  $('#alarmHint').innerHTML=miss.length?`<b style="color:var(--warn)">For calls to ring on top of anything, allow ${esc(miss.join(', '))} in SYSTEM → System status.</b>`:$('#alarmHint').innerHTML;
+  if(miss.length&&!silent) toast('SETUP NEEDED IN SYSTEM');
+}
 function renderRoutine(){
   const n=nextItem();const list=[...routine].sort((a,b)=>a.time.localeCompare(b.time));
   $('#routineList').innerHTML=list.length?list.map(r=>`<div class="row ${r.enabled?'':'off'} ${n&&n.id===r.id?'nextup':''}" data-id="${r.id}">
@@ -861,6 +871,7 @@ function renderRoutine(){
   const exact=N.canExactAlarm();
   $('#alarmHint').innerHTML=exact?'Reminders fire on time, even when the app is closed.':'Reminders may arrive a few minutes late. <u id="fixAlarm">Allow exact alarms</u> for precise timing.';
   const fx=$('#fixAlarm');if(fx)fx.onclick=()=>N.openExactAlarmSettings();
+  if(routine.some(r=>r.kind==='briefing'&&r.enabled)) checkCallSetup(true);
 }
 $('#routineList').onclick=e=>{const row=e.target.closest('.row');if(!row)return;const r=routine.find(x=>x.id===row.dataset.id);if(!r)return;
   if(e.target.closest('[data-tog]')){r.enabled=!r.enabled;saveRoutine()}
@@ -908,12 +919,12 @@ function renderSettings(){
   let voices=[];try{voices=JSON.parse(N.listVoices())}catch(e){}
   $('#sVoice').innerHTML='<option value="">System default (UK English)</option>'+voices.map(v=>`<option value="${esc(v.name)}" ${v.name===S.voice?'selected':''}>${esc(v.locale)} · ${esc(v.name)}${v.network?' (online)':''}</option>`).join('');
   const st=[['API key',curKey()?'LINKED':'MISSING',!!curKey()],['Microphone',N.hasMicPermission()?'GRANTED':'BLOCKED',N.hasMicPermission()],
-    ['Notification relay',N.notifAccess()?'ACTIVE':'OFFLINE',N.notifAccess()],['Exact alarms',N.canExactAlarm()?'ALLOWED':'LIMITED',N.canExactAlarm()],['Calls over lock screen',N.canFullScreen()?'ALLOWED':'BLOCKED',N.canFullScreen()],['Display over other apps',N.canOverlay()?'ALLOWED':'BLOCKED',N.canOverlay()],['Wake word',!S.wake?'OFF':(N.wakeStatus().startsWith('error')?'ERROR':N.wakeStatus().toUpperCase()),!S.wake||['listening','paused'].includes(N.wakeStatus())]];
+    ['Notification relay',N.notifAccess()?'ACTIVE':'OFFLINE',N.notifAccess()],['Exact alarms',N.canExactAlarm()?'ALLOWED':'LIMITED',N.canExactAlarm()],['Calls over lock screen',N.canFullScreen()?'ALLOWED':'BLOCKED',N.canFullScreen()],['Display over other apps',N.canOverlay()?'ALLOWED':'BLOCKED',N.canOverlay()],['Battery: unrestricted',N.batteryUnrestricted()?'YES':'NO',N.batteryUnrestricted()],['Wake word',!S.wake?'OFF':(N.wakeStatus().startsWith('error')?'ERROR':N.wakeStatus().toUpperCase()),!S.wake||['listening','paused'].includes(N.wakeStatus())]];
   $('#sysStatus').innerHTML=st.map((s,i)=>`<div class="stat" data-i="${i}"><b>${s[0]}</b><span class="pill ${s[2]?'ok':'bad'}">${s[1]}</span></div>`).join('');
   $('#online').textContent=curKey()?'● ONLINE':'● NO CORE LINK';$('#online').classList.toggle('off',!curKey());
 }
 $('#sysStatus').onclick=e=>{const r=e.target.closest('.stat');if(!r)return;const i=+r.dataset.i;
-  if(i===0)$('#sKey').focus();if(i===1)N.requestPermissions();if(i===2)N.openNotifAccess();if(i===3)N.openExactAlarmSettings();if(i===4)N.openFullScreenSettings();if(i===5)N.openOverlaySettings();if(i===6)$('#sWake').scrollIntoView({block:'center'})};
+  if(i===0)$('#sKey').focus();if(i===1)N.requestPermissions();if(i===2)N.openNotifAccess();if(i===3)N.openExactAlarmSettings();if(i===4)N.openFullScreenSettings();if(i===5)N.openOverlaySettings();if(i===6)N.openBatterySettings();if(i===7)$('#sWake').scrollIntoView({block:'center'})};
 [['#sKey','key'],['#sModel','mdl'],['#sName','name'],['#sHon','hon'],['#sUser','user'],['#sCC','cc']].forEach(([sel,k])=>$(sel).addEventListener('change',e=>{
   let v=e.target.value.trim();if(!v&&k==='name')v='AEGIS';if(!v&&k==='hon')v='sir';
   if(k==='key')k=isGroq()?'groqKey':'apiKey';

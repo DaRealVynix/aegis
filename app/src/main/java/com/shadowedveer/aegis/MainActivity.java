@@ -588,6 +588,25 @@ public class MainActivity extends Activity {
         public void wakeHold(boolean on) { WakeService.hold(on); }
 
         @JavascriptInterface
+        public boolean batteryUnrestricted() {
+            android.os.PowerManager pm = (android.os.PowerManager) getSystemService(Context.POWER_SERVICE);
+            return pm.isIgnoringBatteryOptimizations(getPackageName());
+        }
+
+        @JavascriptInterface
+        public void openBatterySettings() {
+            try {
+                Intent i = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + getPackageName()));
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(i);
+            } catch (Exception e) {
+                Intent i = new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(i);
+            }
+        }
+
+        @JavascriptInterface
         public boolean canOverlay() { return Settings.canDrawOverlays(MainActivity.this); }
 
         @JavascriptInterface

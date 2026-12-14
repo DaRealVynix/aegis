@@ -76,7 +76,7 @@ final class Scheduler {
             String id = o.optString("id");
             long t = nextTrigger(o.optString("time"), o.optJSONArray("days"));
             if (id.isEmpty() || t < 0) continue;
-            setAlarm(am, t, pending(c, id));
+            setAlarm(c, am, t, pending(c, id));
             ids.append(id).append(',');
         }
         sp.edit().putString("ids", ids.toString()).apply();
@@ -90,12 +90,17 @@ final class Scheduler {
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
     }
 
-    private static void setAlarm(AlarmManager am, long t, PendingIntent pi) {
+    /** Alarm-clock alarms are exact and wake the phone even in deep sleep. */
+    private static void setAlarm(Context c, AlarmManager am, long t, PendingIntent pi) {
         try {
             if (Build.VERSION.SDK_INT >= 31 && !am.canScheduleExactAlarms()) {
                 am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, t, pi);
             } else {
-                am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, t, pi);
+                Intent show = new Intent(c, MainActivity.class);
+                show.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                PendingIntent sp = PendingIntent.getActivity(c, 99, show,
+                        PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+                am.setAlarmClock(new AlarmManager.AlarmClockInfo(t, sp), pi);
             }
         } catch (SecurityException e) {
             am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, t, pi);

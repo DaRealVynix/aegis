@@ -12,6 +12,8 @@ import android.content.pm.PackageManager;
 import android.media.AudioAttributes;
 import android.net.Uri;
 import android.os.Build;
+import android.os.PowerManager;
+import android.provider.Settings;
 
 /** Incoming briefing calls, missed calls and the "tap to call AEGIS" notification. */
 final class CallNotifs {
@@ -113,12 +115,29 @@ final class CallNotifs {
     static void ring(Context c) {
         ensureChannels(c);
         setState(c, "ringing");
+        // Wake the screen briefly so the call is seen straight away.
+        try {
+            PowerManager pm = (PowerManager) c.getSystemService(Context.POWER_SERVICE);
+            PowerManager.WakeLock wl = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "aegis:ring");
+            wl.acquire(10000);
+        } catch (Exception ignored) { }
         if (canPost(c)) nm(c).notify(ID_CALL, incoming(c, CH_RING, true));
+        // With "Display over other apps" allowed, open the ringing screen on top of anything.
+        if (Settings.canDrawOverlays(c)) {
+            try {
+                Intent i = new Intent(c, MainActivity.class);
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+                i.putExtra("incoming", true);
+                c.startActivity(i);
+            } catch (Exception ignored) { }
+        }
         AlarmManager am = (AlarmManager) c.getSystemService(Context.ALARM_SERVICE);
         long t = System.currentTimeMillis() + 46000;
         PendingIntent check = broadcast(c, ACT_MISSED, 10);
-        try { am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, t, check); }
-        catch (SecurityException e) { am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, t, check); }
+        try {
+            if (Build.VERSION.SDK_INT >= 31 && !am.canScheduleExactAlarms()) am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, t, check);
+            else am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, t, check);
+        } catch (SecurityException e) { am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, t, check); }
     }
 
     /** App is ringing on screen itself: keep the notification, without its own sound. */
