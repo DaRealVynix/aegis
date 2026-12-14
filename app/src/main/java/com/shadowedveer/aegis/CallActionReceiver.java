@@ -13,6 +13,10 @@ public class CallActionReceiver extends BroadcastReceiver {
         if (CallNotifs.ACT_DECLINE.equals(a)) {
             CallNotifs.handled(c);
             if (m != null) m.js("window.onExternalDecline&&onExternalDecline()");
+        } else if (CallNotifs.ACT_WAKE_STOP.equals(a)) {
+            c.getSharedPreferences(Scheduler.PREFS, Context.MODE_PRIVATE).edit().putBoolean("wake", false).apply();
+            WakeService.stop(c);
+            if (m != null) m.js("window.onWakeStopped&&onWakeStopped()");
         } else if (CallNotifs.ACT_MISSED.equals(a)) {
             if ("ringing".equals(CallNotifs.state(c))) {
                 CallNotifs.missed(c);

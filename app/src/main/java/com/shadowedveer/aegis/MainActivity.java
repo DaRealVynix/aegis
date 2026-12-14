@@ -124,10 +124,12 @@ public class MainActivity extends Activity {
         else if (intent.getBooleanExtra("incoming", false)) act = "incoming";
         else if (intent.getBooleanExtra("brief", false)) act = "brief";
         else if (intent.getBooleanExtra("callnow", false)) act = "call";
-        for (String k : new String[]{"answer", "incoming", "brief", "callnow"}) intent.removeExtra(k);
+        else if (intent.getBooleanExtra("wake", false)) act = "wake";
+        for (String k : new String[]{"answer", "incoming", "brief", "callnow", "wake"}) intent.removeExtra(k);
         if (act == null) return false;
         pendingAction = act;
-        if (act.equals("incoming") || act.equals("answer")) showOverLock(true);
+        if (act.equals("incoming") || act.equals("answer") || act.equals("wake")) showOverLock(true);
+        if (act.equals("wake")) CallNotifs.clearWakePop(this);
         return true;
     }
 
@@ -164,7 +166,14 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         instance = this;
+        WakeService.pauseFor(true);
         js("window.onResumeApp&&onResumeApp()");
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        WakeService.pauseFor(false);
     }
 
     @Override
@@ -562,6 +571,29 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void setQuickNotif(boolean on) { CallNotifs.setQuick(MainActivity.this, on); }
+
+        // ---------- "Hey AEGIS" wake word ----------
+        @JavascriptInterface
+        public void setWake(boolean on) {
+            getSharedPreferences(Scheduler.PREFS, MODE_PRIVATE).edit().putBoolean("wake", on).apply();
+            main.post(() -> {
+                if (on) WakeService.start(MainActivity.this);
+                else { WakeService.stop(MainActivity.this); CallNotifs.restoreQuick(MainActivity.this); }
+            });
+        }
+
+        @JavascriptInterface
+        public String wakeStatus() { return WakeService.status; }
+
+        @JavascriptInterface
+        public boolean canOverlay() { return Settings.canDrawOverlays(MainActivity.this); }
+
+        @JavascriptInterface
+        public void openOverlaySettings() {
+            Intent i = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName()));
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+        }
 
         @JavascriptInterface
         public void previewRing() {

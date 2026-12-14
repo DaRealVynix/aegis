@@ -22,6 +22,8 @@ final class CallNotifs {
     static final int ID_CALL = 4242, ID_MISSED = 4243, ID_QUICK = 4244;
     static final String ACT_DECLINE = "com.shadowedveer.aegis.DECLINE";
     static final String ACT_MISSED = "com.shadowedveer.aegis.MISSED_CHECK";
+    static final String ACT_WAKE_STOP = "com.shadowedveer.aegis.WAKE_STOP";
+    static final int ID_WAKE_POP = 4245;
 
     private CallNotifs() { }
 
@@ -150,8 +152,50 @@ final class CallNotifs {
 
     static void clearMissed(Context c) { nm(c).cancel(ID_MISSED); }
 
+    /** Notification shown while the wake word service is listening. */
+    static Notification wakeNotification(Context c) {
+        ensureChannels(c);
+        String nm = name(c);
+        return new Notification.Builder(c, CH_QUICK)
+                .setSmallIcon(R.drawable.ic_stat)
+                .setContentTitle(nm + " · listening for \"Hey " + nm + "\"")
+                .setContentText("Say \"Hey " + nm + "\" or tap to call")
+                .setColor(0xFFE0102A)
+                .setVisibility(Notification.VISIBILITY_PUBLIC)
+                .setShowWhen(false)
+                .setOngoing(true)
+                .setContentIntent(activity(c, "callnow", 13))
+                .addAction(new Notification.Action.Builder(null, "Call", activity(c, "callnow", 14)).build())
+                .addAction(new Notification.Action.Builder(null, "Briefing", activity(c, "brief", 15)).build())
+                .addAction(new Notification.Action.Builder(null, "Stop listening", broadcast(c, ACT_WAKE_STOP, 17)).build())
+                .build();
+    }
+
+    /** Used when Android won't let the app open itself: a pop-up to tap (opens full screen when locked). */
+    static void wakeFallback(Context c) {
+        if (!canPost(c)) return;
+        ensureChannels(c);
+        PendingIntent open = activity(c, "wake", 16);
+        Notification n = new Notification.Builder(c, CH_ACTIVE)
+                .setSmallIcon(R.drawable.ic_stat)
+                .setContentTitle(name(c) + " is listening")
+                .setContentText("Tap to talk, " + hon(c) + ".")
+                .setColor(0xFFE0102A)
+                .setCategory(Notification.CATEGORY_CALL)
+                .setVisibility(Notification.VISIBILITY_PUBLIC)
+                .setFullScreenIntent(open, true)
+                .setContentIntent(open)
+                .setAutoCancel(true)
+                .setTimeoutAfter(15000)
+                .build();
+        nm(c).notify(ID_WAKE_POP, n);
+    }
+
+    static void clearWakePop(Context c) { nm(c).cancel(ID_WAKE_POP); }
+
     static void setQuick(Context c, boolean on) {
         prefs(c).edit().putBoolean("quick", on).apply();
+        if (WakeService.instance != null) return; // the wake word notification already has Call buttons
         if (!on) { nm(c).cancel(ID_QUICK); return; }
         if (!canPost(c)) return;
         ensureChannels(c);

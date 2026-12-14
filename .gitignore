@@ -2,5 +2,6 @@
 build/
 app/build/
 local.properties
+app/src/main/assets/vosk-model/
 *.iml
 .idea/
