@@ -166,14 +166,7 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         instance = this;
-        WakeService.pauseFor(true);
         js("window.onResumeApp&&onResumeApp()");
-    }
-
-    @Override
-    protected void onPause() {
-        super.onPause();
-        WakeService.pauseFor(false);
     }
 
     @Override
@@ -584,6 +577,15 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public String wakeStatus() { return WakeService.status; }
+
+        @JavascriptInterface
+        public String wakeHeard() {
+            long ago = WakeService.lastHeardAt == 0 ? -1 : (System.currentTimeMillis() - WakeService.lastHeardAt) / 1000;
+            return WakeService.lastHeard + "|" + ago;
+        }
+
+        @JavascriptInterface
+        public void wakeHold(boolean on) { WakeService.hold(on); }
 
         @JavascriptInterface
         public boolean canOverlay() { return Settings.canDrawOverlays(MainActivity.this); }

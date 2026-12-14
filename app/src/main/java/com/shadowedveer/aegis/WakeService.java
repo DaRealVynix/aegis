@@ -38,12 +38,14 @@ public class WakeService extends Service implements RecognitionListener {
 
     static volatile WakeService instance;
     static volatile String status = "off";
+    static volatile String lastHeard = "";
+    static volatile long lastHeardAt = 0;
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService bg = Executors.newSingleThreadExecutor();
     private Model model;
     private SpeechService speech;
-    private boolean appInFront = false;
+    private boolean held = false;
     private boolean triggered = false;
     private long lastTrigger = 0;
     private String wakeName = "aegis";
@@ -64,10 +66,10 @@ public class WakeService extends Service implements RecognitionListener {
         c.stopService(new Intent(c, WakeService.class));
     }
 
-    /** Called by the app: pause while AEGIS is open on screen, resume when it leaves. */
-    static void pauseFor(boolean appVisible) {
+    /** Called by the app: release the mic while AEGIS itself is listening or on a call. */
+    static void hold(boolean on) {
         WakeService s = instance;
-        if (s != null) s.main.post(() -> s.setAppInFront(appVisible));
+        if (s != null) s.main.post(() -> s.setHeld(on));
     }
 
     @Override
@@ -117,8 +119,8 @@ public class WakeService extends Service implements RecognitionListener {
     }
 
     private void listen() {
-        if (model == null || speech != null || appInFront) {
-            if (model != null && appInFront) status = "paused";
+        if (model == null || speech != null || held) {
+            if (model != null && held) status = "paused";
             return;
         }
         try {
@@ -126,7 +128,7 @@ public class WakeService extends Service implements RecognitionListener {
             g.put("hey " + wakeName);
             g.put("okay " + wakeName);
             g.put(wakeName);
-            if (wakeName.equals("aegis")) { g.put("hey ages"); g.put("hey egis"); }
+            if (wakeName.equals("aegis")) { g.put("hey ages"); g.put("ages"); g.put("hi aegis"); }
             g.put("[unk]");
             Recognizer rec = new Recognizer(model, 16000.0f, g.toString());
             speech = new SpeechService(rec, 16000.0f);
@@ -146,9 +148,9 @@ public class WakeService extends Service implements RecognitionListener {
         }
     }
 
-    private void setAppInFront(boolean front) {
-        appInFront = front;
-        if (front) {
+    private void setHeld(boolean on) {
+        held = on;
+        if (on) {
             release();
             if (model != null) status = "paused";
         } else {
@@ -160,14 +162,13 @@ public class WakeService extends Service implements RecognitionListener {
         if (text == null) return false;
         String t = text.trim().toLowerCase(Locale.ROOT);
         if (t.isEmpty() || t.equals("[unk]")) return false;
-        return t.contains(wakeName) || (wakeName.equals("aegis") && (t.contains("hey ages") || t.contains("hey egis")));
+        return t.contains(wakeName) || (wakeName.equals("aegis") && t.matches(".*\\bages\\b.*"));
     }
 
     private void handle(String json, String key, boolean partial) {
         try {
-            String text = new JSONObject(json).optString(key, "");
-            // On partial results only react to the full "hey <name>" phrase, to avoid false alarms.
-            if (partial && !text.trim().toLowerCase(Locale.ROOT).startsWith("hey ")) return;
+            String text = new JSONObject(json).optString(key, "").trim();
+            if (!text.isEmpty()) { lastHeard = text; lastHeardAt = System.currentTimeMillis(); }
             if (isWake(text)) trigger();
         } catch (Exception ignored) { }
     }
@@ -194,7 +195,7 @@ public class WakeService extends Service implements RecognitionListener {
         if (!opened) CallNotifs.wakeFallback(this);
 
         // If the app never comes to the front (e.g. the pop-up was ignored), start listening again.
-        main.postDelayed(() -> { if (!appInFront) { triggered = false; listen(); } }, 15000);
+        main.postDelayed(() -> { triggered = false; if (!held) listen(); }, 12000);
     }
 
     // ---- Vosk callbacks ----

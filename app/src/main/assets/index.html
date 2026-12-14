@@ -304,6 +304,7 @@ nav button.active::before{content:"";position:absolute;top:-1px;left:25%;right:2
       <div class="label">Calls</div>
       <div class="panel">
         <div class="toggle-row"><span>"Hey <span class="wn">AEGIS</span>" wake word</span><div class="switch" id="sWake"></div></div>
+        <div class="stat" id="wakeLive" style="display:none"><b style="font-size:14px">Heard</b><span id="wakeHeard" style="font-size:14px;color:var(--muted);text-align:right"></span></div>
         <p class="hint" id="wakeHint">Listens in the background, on the phone itself (nothing is sent anywhere), and opens AEGIS when you say the phrase. Uses some extra battery.</p>
         <div class="toggle-row">"Tap to call AEGIS" notification<div class="switch" id="sQuick"></div></div>
         <p class="hint">Keeps a notification in your shade with Call and Briefing buttons.</p>
@@ -374,7 +375,7 @@ const N = window.Native || (function mock(){
     httpPost:(u,h,b,id)=>fetch(u,{method:'POST',headers:Object.assign(JSON.parse(h),{'anthropic-dangerous-direct-browser-access':'true'}),body:b})
       .then(async r=>window.__http(id,r.status,await r.text())).catch(e=>window.__http(id,0,JSON.stringify({error:{message:String(e)}}))),
     getNotifications:()=>JSON.stringify(demo),clearNotifications(){demo.length=0},notifAccess:()=>false,openNotifAccess(){},
-    syncRoutine(){},setPersona(){},consumeAction:()=>'',callHandled(){},callMissed(){},clearMissed(){},setQuickNotif(){},previewRing(){},setWake(){},wakeStatus:()=>'listening',canOverlay:()=>false,openOverlaySettings(){},startRinging(){},stopRinging(){},callEnded(){},canFullScreen:()=>true,openFullScreenSettings(){},hasPerm:()=>true,askPerm(){},findContacts:q=>JSON.stringify([{name:'Preston',number:'07700 900123'}].filter(c=>c.name.toLowerCase().includes(q.toLowerCase()))),placeCall:()=>'calling',sendSms:()=>'sent',whatsappMessage:()=>'opened',whatsappCall:()=>'calling Preston',youtube:()=>'youtube_search_opened',googleSearch:()=>'opened',canExactAlarm:()=>true,openExactAlarmSettings(){},vibrate(){},keepScreenOn(){},launchApp:()=>''};
+    syncRoutine(){},setPersona(){},consumeAction:()=>'',callHandled(){},callMissed(){},clearMissed(){},setQuickNotif(){},previewRing(){},setWake(){},wakeStatus:()=>'listening',wakeHeard:()=>'hey aegis|3',wakeHold(){},canOverlay:()=>false,openOverlaySettings(){},startRinging(){},stopRinging(){},callEnded(){},canFullScreen:()=>true,openFullScreenSettings(){},hasPerm:()=>true,askPerm(){},findContacts:q=>JSON.stringify([{name:'Preston',number:'07700 900123'}].filter(c=>c.name.toLowerCase().includes(q.toLowerCase()))),placeCall:()=>'calling',sendSms:()=>'sent',whatsappMessage:()=>'opened',whatsappCall:()=>'calling Preston',youtube:()=>'youtube_search_opened',googleSearch:()=>'opened',canExactAlarm:()=>true,openExactAlarmSettings(){},vibrate(){},keepScreenOn(){},launchApp:()=>''};
 })();
 
 /* =====================================================================
@@ -480,7 +481,8 @@ function say(text){
 }
 let micActive=false, inCall=false, muted=false, busy=false, noMatch=0;
 function listen(){ if(muted){setState('muted');return} micActive=true; updMic(); setState('listening'); N.startListening(); }
-function updMic(){$('#btnMic').classList.toggle('on',micActive&&!inCall)}
+function updMic(){$('#btnMic').classList.toggle('on',micActive&&!inCall);syncHold()}
+function syncHold(){ try{ N.wakeHold(!!(inCall||micActive||ringing)) }catch(e){} }
 window.onSpeechState=s=>{ if(s==='listening'||s==='hearing') setState(s); if(s==='processing') setState('thinking') };
 window.onRms=v=>{ levelT=Math.max(levelT,Math.min(1,Math.max(0,(v+2)/12))) };
 let partialEl=null;
@@ -772,11 +774,11 @@ let ringing=false, ringTimer=null;
 const BRIEF_PROMPT='This is my scheduled briefing call. Check my recent notifications and give me a spoken notifications briefing that takes about one minute (around 140 words): group by app, lead with anything that needs a reply or action, skip noise, then mention my next routine item. End by asking if there is anything else.';
 window.onIncomingCall=()=>{
   if(ringing||inCall) return;
-  ringing=true; N.stopSpeaking();
+  ringing=true; syncHold(); N.stopSpeaking();
   $('#ring').classList.add('show'); N.startRinging(); N.keepScreenOn(true);
   clearTimeout(ringTimer); ringTimer=setTimeout(()=>{ if(ringing){ stopRing(); N.callMissed(); N.keepScreenOn(false); addMsg('sys','MISSED BRIEFING CALL · '+hm(new Date())); N.callEnded() } },40000);
 };
-function stopRing(){ ringing=false; clearTimeout(ringTimer); N.stopRinging(); $('#ring').classList.remove('show'); }
+function stopRing(){ ringing=false; clearTimeout(ringTimer); N.stopRinging(); $('#ring').classList.remove('show'); syncHold(); }
 $('#rAnswer').onclick=()=>{ stopRing(); N.callHandled(); startCall({briefing:true}) };
 $('#rDecline').onclick=()=>{ stopRing(); N.callHandled(); N.keepScreenOn(false); N.callEnded(); addMsg('sys','BRIEFING CALL DECLINED') };
 window.onExternalDecline=()=>{ if(ringing){ stopRing(); N.keepScreenOn(false); N.callEnded(); addMsg('sys','BRIEFING CALL DECLINED') } };
@@ -793,7 +795,7 @@ function startCall(opts){
   opts=opts||{};
   if(inCall) return;
   if(!curKey()){ toast('ADD API KEY IN SYSTEM'); switchView('settings'); return }
-  inCall=true;muted=false;noMatch=0;$('#cMute').classList.remove('muted');
+  inCall=true;syncHold();muted=false;noMatch=0;$('#cMute').classList.remove('muted');
   $('#call').classList.add('show');N.keepScreenOn(true);N.vibrate(30);
   callStart=Date.now();callTimer=setInterval(()=>{const s=Math.floor((Date.now()-callStart)/1000);$('#cTime').textContent=pad(Math.floor(s/60))+':'+pad(s%60)},500);
   $('#capWho').textContent='CONNECTED';$('#capText').textContent='';
@@ -902,16 +904,16 @@ function renderSettings(){
   $('#sRate').value=S.rate;$('#sPitch').value=S.pitch;$('#rateV').textContent='· '+(+S.rate).toFixed(2);$('#pitchV').textContent='· '+(+S.pitch).toFixed(2);
   $('#sSpeak').classList.toggle('on',S.speak);$('#sQuick').classList.toggle('on',!!S.quick);$('#sWake').classList.toggle('on',!!S.wake);
   document.querySelectorAll('.wn').forEach(e=>e.textContent=S.name);
-  const ws=N.wakeStatus();$('#wakeHint').textContent=S.wake?('Status: '+({listening:'listening in the background',paused:'paused while AEGIS is open (it listens when you leave the app)',loading:'loading the speech model, the first time takes a few seconds',off:'starting…'}[ws]||ws)+'.'+(N.canOverlay()?'':' Allow "Display over other apps" in System status so it can open by itself.')):'Listens in the background, on the phone itself (nothing is sent anywhere), and opens AEGIS when you say the phrase. Uses some extra battery.';$('#sGreet').classList.toggle('on',S.greet);
+  const ws=N.wakeStatus();$('#wakeLive').style.display=S.wake?'':'none';$('#wakeHint').textContent=S.wake?('Status: '+({listening:'listening. Say the phrase and watch “Heard” above',paused:'paused while AEGIS is using the mic',loading:'loading the speech model, the first time takes a few seconds',off:'starting…'}[ws]||ws)+'.'+(N.canOverlay()?'':' Allow "Display over other apps" in System status so it can open by itself.')):'Listens in the background, on the phone itself (nothing is sent anywhere), and opens AEGIS when you say the phrase. Uses some extra battery.';$('#sGreet').classList.toggle('on',S.greet);
   let voices=[];try{voices=JSON.parse(N.listVoices())}catch(e){}
   $('#sVoice').innerHTML='<option value="">System default (UK English)</option>'+voices.map(v=>`<option value="${esc(v.name)}" ${v.name===S.voice?'selected':''}>${esc(v.locale)} · ${esc(v.name)}${v.network?' (online)':''}</option>`).join('');
   const st=[['API key',curKey()?'LINKED':'MISSING',!!curKey()],['Microphone',N.hasMicPermission()?'GRANTED':'BLOCKED',N.hasMicPermission()],
-    ['Notification relay',N.notifAccess()?'ACTIVE':'OFFLINE',N.notifAccess()],['Exact alarms',N.canExactAlarm()?'ALLOWED':'LIMITED',N.canExactAlarm()],['Calls over lock screen',N.canFullScreen()?'ALLOWED':'BLOCKED',N.canFullScreen()],['Display over other apps',N.canOverlay()?'ALLOWED':'BLOCKED',N.canOverlay()]];
+    ['Notification relay',N.notifAccess()?'ACTIVE':'OFFLINE',N.notifAccess()],['Exact alarms',N.canExactAlarm()?'ALLOWED':'LIMITED',N.canExactAlarm()],['Calls over lock screen',N.canFullScreen()?'ALLOWED':'BLOCKED',N.canFullScreen()],['Display over other apps',N.canOverlay()?'ALLOWED':'BLOCKED',N.canOverlay()],['Wake word',!S.wake?'OFF':(N.wakeStatus().startsWith('error')?'ERROR':N.wakeStatus().toUpperCase()),!S.wake||['listening','paused'].includes(N.wakeStatus())]];
   $('#sysStatus').innerHTML=st.map((s,i)=>`<div class="stat" data-i="${i}"><b>${s[0]}</b><span class="pill ${s[2]?'ok':'bad'}">${s[1]}</span></div>`).join('');
   $('#online').textContent=curKey()?'● ONLINE':'● NO CORE LINK';$('#online').classList.toggle('off',!curKey());
 }
 $('#sysStatus').onclick=e=>{const r=e.target.closest('.stat');if(!r)return;const i=+r.dataset.i;
-  if(i===0)$('#sKey').focus();if(i===1)N.requestPermissions();if(i===2)N.openNotifAccess();if(i===3)N.openExactAlarmSettings();if(i===4)N.openFullScreenSettings();if(i===5)N.openOverlaySettings()};
+  if(i===0)$('#sKey').focus();if(i===1)N.requestPermissions();if(i===2)N.openNotifAccess();if(i===3)N.openExactAlarmSettings();if(i===4)N.openFullScreenSettings();if(i===5)N.openOverlaySettings();if(i===6)$('#sWake').scrollIntoView({block:'center'})};
 [['#sKey','key'],['#sModel','mdl'],['#sName','name'],['#sHon','hon'],['#sUser','user'],['#sCC','cc']].forEach(([sel,k])=>$(sel).addEventListener('change',e=>{
   let v=e.target.value.trim();if(!v&&k==='name')v='AEGIS';if(!v&&k==='hon')v='sir';
   if(k==='key')k=isGroq()?'groqKey':'apiKey';
@@ -948,6 +950,9 @@ window.onResumeApp=()=>{renderSettings();renderNext();const v=document.querySele
 window.onPermissions=()=>{renderSettings();[...permWaiters].forEach(f=>f())};
 window.onReminder=(title,time)=>{ toast(time+' · '+title.toUpperCase()); addMsg('ai',`It's ${time}, ${S.hon}. Time for: ${title}.`); if(!inCall&&!busy) say(`It's ${time}, ${S.hon}. Time for ${title}.`); renderNext() };
 
+setInterval(()=>{ if(!S.wake||!$('#v-settings').classList.contains('active')) return;
+  const [t,a]=String(N.wakeHeard()||'|-1').split('|'); $('#wakeHeard').textContent=t?`“${t}” · ${a}s ago`:'nothing yet';
+  const ws=N.wakeStatus(); if(ws!==window.__lastWs){window.__lastWs=ws;renderSettings()} },1000);
 setInterval(()=>{const d=new Date();$('#clock').textContent=hm(d)+':'+pad(d.getSeconds());if(d.getSeconds()===0)renderNext()},1000);
 
 (function boot(){
